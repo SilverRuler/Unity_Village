@@ -4,7 +4,7 @@
  *  Unity: /unity (aial-village-unity WebGL). 입력은 전부 React → SendMessage('Game', ...)
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BLOCKS, MEMBERS, lookForUnity, memberColor, nameTag, signImg } from './data';
+import { BLOCKS, MEMBERS, isPremium, lookForUnity, memberColor, nameTag, signImg } from './data';
 import { loadUnity, type UnityInstance } from './unity';
 
 const CID = (() => {
@@ -18,7 +18,8 @@ const CID = (() => {
 const IS_TOUCH = typeof window !== 'undefined' && (navigator.maxTouchPoints > 0 || 'ontouchstart' in window);
 
 type Plot = { n: number; x0: number; z0: number; x1: number; z1: number; member: string | null };
-type World = { seq: number; chunks: Record<string, string>; plots: Plot[]; myPlot: number | null; left: number | null; limit: number | null; admin: boolean };
+type World = { seq: number; chunks: Record<string, string>; plots: Plot[]; plaza: { x0: number; z0: number; x1: number; z1: number }; myPlot: number | null; left: number | null; limit: number | null; inv: Record<string, number> | null; extra: number | null; admin: boolean };
+type ShopItem = { item: string; block?: number; name: string; qty: number; sol: number; desc?: string };
 type LogRow = { member: string; kind: 'place' | 'break'; owner: string; count: number; at: number; area: string };
 
 function adminCreds(): { adminId: string; adminPw: string } | null {
@@ -34,6 +35,13 @@ const adminHeaders = (): Record<string, string> => {
   return a ? { 'x-admin-id': a.adminId, 'x-admin-pw': a.adminPw } : {};
 };
 
+/** 내 집 터 입구 바로 밖 (집 터를 바라보게) */
+function plotSpawn(p: Plot): { x: number; z: number; yaw: number } {
+  if (p.z1 < 36) return { x: p.x0 + 5, z: p.z1 + 2, yaw: 180 };
+  if (p.z0 > 59) return { x: p.x0 + 5, z: p.z0 - 2, yaw: 0 };
+  if (p.x1 < 36) return { x: p.x1 + 2, z: p.z0 + 5, yaw: -90 };
+  return { x: p.x0 - 2, z: p.z0 + 5, yaw: 90 };
+}
 /** 집 터 팻말 위치: 입구 옆, 광장 쪽을 보게 */
 function signSpot(p: Plot): { x: number; z: number; yaw: number } {
   if (p.z1 < 36) return { x: p.x0 + 3, z: p.z1 + 1, yaw: 0 };
@@ -66,6 +74,20 @@ export default function App() {
   const [logFilter, setLogFilter] = useState<'all' | 'break' | 'mine'>('all');
   const [logRows, setLogRows] = useState<LogRow[]>([]);
   const [isAdmin, setIsAdmin] = useState(() => !!adminCreds());
+  const [inv, setInv] = useState<Record<string, number>>({});
+  const [extra, setExtra] = useState(0);
+  const [shopOpen, setShopOpen] = useState(false);
+  const [shop, setShop] = useState<{ items: ShopItem[]; sol: number | null }>({ items: [], sol: null });
+  const [buying, setBuying] = useState('');
+  const cnt = useRef<{ left: number | null; extra: number; inv: Record<string, number>; admin: boolean }>({ left: null, extra: 0, inv: {}, admin: false });
+  const syncCounts = (left: number | null, ex: number | null, iv: Record<string, number> | null) => {
+    cnt.current.left = left;
+    cnt.current.extra = ex ?? 0;
+    cnt.current.inv = { ...(iv || {}) };
+    setLeft(left);
+    setExtra(ex ?? 0);
+    setInv({ ...(iv || {}) });
+  };
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const unityRef = useRef<UnityInstance | null>(null);
@@ -99,7 +121,9 @@ export default function App() {
     } catch { /* */ }
   }, []);
 
+  const plazaRef = useRef({ x0: 36, z0: 36, x1: 59, z1: 59 });
   const pushSigns = useCallback(async (plots: Plot[]) => {
+    send('JsVillageRules', JSON.stringify({ admin: !!adminCreds(), me: memberRef.current, plaza: plazaRef.current, plots }));
     const arr = await Promise.all(plots.map(async (p) => ({ ...signSpot(p), img: await signImg(p.n, p.member) })));
     send('JsVillageSigns', JSON.stringify(arr));
   }, [send]);
@@ -113,11 +137,15 @@ export default function App() {
     await loadLooks();
     seqRef.current = d.seq;
     plotsRef.current = d.plots;
-    setLeft(d.left);
+    if (d.plaza) plazaRef.current = d.plaza;
+    cnt.current.admin = !!d.admin;
+    syncCounts(d.left, d.extra, d.inv);
     setLimit(d.limit);
     setMyPlot(d.myPlot);
     const look = who ? lookForUnity(looksRef.current[who]) : undefined;
-    send('JsVillageEnter', JSON.stringify({ color: memberColor(who), look, tag: who ? await nameTag(who, true) : '', chunks: d.chunks }));
+    const mine = d.myPlot ? d.plots.find((p) => p.n === d.myPlot) : null;
+    const spawn = mine ? plotSpawn(mine) : undefined;
+    send('JsVillageEnter', JSON.stringify({ color: memberColor(who), look, tag: who ? await nameTag(who, true) : '', chunks: d.chunks, spawn }));
     send('JsVillageSelect', String(sel));
     send('JsVillageMode', modeRef.current);
     pushSigns(d.plots);
@@ -156,7 +184,7 @@ export default function App() {
         send('JsVillageApply', JSON.stringify({ ops: d.rejected.map((o: any) => ({ x: o.x, y: o.y, z: o.z, b: o.b })) }));
         say(d.rejected[0].reason);
       }
-      if (typeof d.left === 'number') setLeft(d.left);
+      if (!cnt.current.admin && typeof d.left === 'number') syncCounts(d.left, d.extra, d.inv);
     } catch {
       send('JsVillageApply', JSON.stringify({ ops: ops.map((o) => ({ x: o.x, y: o.y, z: o.z, b: o.from })) }));
       say('연결이 불안정해요');
@@ -171,7 +199,32 @@ export default function App() {
     else if (type === 'village_pos') posRef.current = d;
     else if (type === 'village_miss') say(d.reason);
     else if (type === 'village_edit') {
-      for (const o of d.ops || []) pendingOps.current.push(o);
+      const c = cnt.current;
+      for (const o of d.ops || []) {
+        // 서버에 보내기 전에 남은 수량 확인 → 부족하면 바로 되돌림 (블록이 '옮겨 다니는' 것처럼 보이지 않게)
+        if (!c.admin && o.b > 0) {
+          if (isPremium(o.b)) {
+            if (!((c.inv[o.b] || 0) > 0)) {
+              send('JsVillageApply', JSON.stringify({ ops: [{ x: o.x, y: o.y, z: o.z, b: o.from }] }));
+              say(`${BLOCKS.find((b) => b.id === o.b)?.name || '이 블록'}이(가) 보관함에 없어요 — 🛒 상점에서 살 수 있어요`);
+              continue;
+            }
+            c.inv[o.b] -= 1;
+            setInv({ ...c.inv });
+          } else if ((c.left ?? 0) > 0) {
+            c.left = (c.left ?? 0) - 1;
+            setLeft(c.left);
+          } else if (c.extra > 0) {
+            c.extra -= 1;
+            setExtra(c.extra);
+          } else {
+            send('JsVillageApply', JSON.stringify({ ops: [{ x: o.x, y: o.y, z: o.z, b: o.from }] }));
+            say('오늘 놓을 수 있는 블록을 다 썼어요 — 🛒 상점에서 추가 블록을 살 수 있어요');
+            continue;
+          }
+        }
+        pendingOps.current.push(o);
+      }
       if (!flushTimer.current) flushTimer.current = setTimeout(() => { flushTimer.current = null; flushEdits(); }, 150);
     }
   };
@@ -241,11 +294,43 @@ export default function App() {
         if (d?.success && JSON.stringify(d.plots) !== JSON.stringify(plotsRef.current)) {
           plotsRef.current = d.plots;
           pushSigns(d.plots);
+          if (myPlot === null && memberRef.current) {
+            const n = d.plots.find((p: Plot) => p.member === memberRef.current)?.n;
+            if (n) setMyPlot(n);
+          }
         }
       } catch { /* */ }
     }, 30_000);
     return () => clearInterval(id);
-  }, [inWorld, pushSigns]);
+  }, [inWorld, pushSigns, myPlot]);
+
+  // 🛒 상점
+  const loadShop = useCallback(async () => {
+    try {
+      const d = await (await fetch(`/api/village/shop?member=${encodeURIComponent(memberRef.current)}&_t=${Date.now()}`, { cache: 'no-store' })).json();
+      if (d?.success) {
+        setShop({ items: d.items, sol: typeof d.sol === 'number' ? d.sol : null });
+        if (d.inv && !cnt.current.admin) syncCounts(cnt.current.left, d.extra, d.inv);
+      }
+    } catch { /* */ }
+  }, []);
+  useEffect(() => { if (shopOpen) loadShop(); }, [shopOpen, loadShop]);
+  const buy = async (it: ShopItem, packs: number) => {
+    if (!member) { say('멤버로 들어와야 살 수 있어요'); return; }
+    if (!confirm(`${it.name} ${it.qty * packs}개를 ${Math.round(it.sol * packs * 1e6) / 1e6} SOL 에 살까요?`)) return;
+    setBuying(it.item);
+    try {
+      const r = await fetch('/api/village/shop', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ member, cid: CID, item: it.item, packs }) });
+      const d = await r.json().catch(() => null);
+      if (!d?.success) { say(d?.message || '구매하지 못했어요'); return; }
+      syncCounts(cnt.current.left, d.extra, d.inv);
+      setShop((s) => ({ ...s, sol: d.sol }));
+      setToast({ t: `✅ ${d.message}`, k: Date.now() });
+      if (it.block) select(it.block);
+    } finally {
+      setBuying('');
+    }
+  };
 
   // ---------- 조작 ----------
   const select = useCallback((id: number) => {
@@ -431,7 +516,7 @@ export default function App() {
           <div className="rounded-xl bg-slate-950/80 border border-emerald-400/50 px-3 py-1.5 text-[11px] font-bold text-center leading-snug">
             🧱 블록 마을 · {member || '구경 중'}
             {myPlotInfo && <span className="text-amber-300"> · 내 집 터 #{myPlotInfo.n}</span>}
-            {left !== null && <span className="text-emerald-300"> · 오늘 남은 블록 {left}/{limit}</span>}
+            {left !== null && <span className="text-emerald-300"> · 오늘 남은 블록 {left}/{limit}{extra > 0 ? ` (+추가 ${extra})` : ''}</span>}
             {isAdmin && <span className="text-rose-300"> · 관리자</span>}
             <div className="text-[10px] text-slate-400 font-normal">
               {IS_TOUCH ? '탭: 놓기/부수기 · 드래그: 시점 · 두 손가락: 확대 · 스틱: 이동' : 'WASD 이동 · Shift 달리기 · Space 점프 · 좌클릭 놓기 · 우클릭 부수기 · 드래그 시점 · 휠 확대 · 1~9 블록 · Q 전환 · R 시점 초기화'}
@@ -486,20 +571,22 @@ export default function App() {
             <button type="button" onClick={() => toggleMode()} className={`rounded-lg px-2.5 py-1.5 text-[11px] font-black border cursor-pointer text-white ${mode === 'break' ? 'bg-rose-600 border-rose-300' : 'bg-emerald-600 border-emerald-300'}`}>
               {mode === 'break' ? '⛏ 부수기' : '🧱 놓기'}
             </button>
+            <button type="button" onClick={() => setShopOpen(true)} className="rounded-lg px-2.5 py-1.5 text-[11px] font-black border bg-amber-500 border-amber-200 text-slate-950 cursor-pointer">🛒 블록 상점</button>
             <button type="button" onClick={() => send('JsCam', 'reset')} className="rounded-lg px-2 py-1.5 text-[11px] font-bold border bg-slate-800 border-slate-500 text-slate-200 cursor-pointer">🎥 시점</button>
           </div>
           <div className="max-w-full overflow-x-auto pointer-events-auto">
             <div className="flex gap-1 px-2 py-1 rounded-xl bg-slate-950/80 border border-slate-700">
-              {BLOCKS.map((b, i) => (
+              {BLOCKS.filter((b) => !b.premium || isAdmin || (inv[b.id] || 0) > 0).map((b, i) => (
                 <button
                   key={b.id}
                   type="button"
-                  title={`${i < 9 ? `${i + 1}: ` : ''}${b.name}`}
+                  title={`${i < 9 ? `${i + 1}: ` : ''}${b.name}${b.premium ? ` (보관함 ${isAdmin ? '∞' : inv[b.id] || 0}개)` : ''}`}
                   onClick={() => select(b.id)}
-                  className={`relative shrink-0 w-8 h-8 rounded-md border-2 cursor-pointer ${sel === b.id && mode === 'place' ? 'border-amber-300 scale-110' : 'border-slate-600'}`}
-                  style={{ background: b.color, opacity: b.id === 9 ? 0.7 : 1 }}
+                  className={`relative shrink-0 w-8 h-8 rounded-md border-2 cursor-pointer ${sel === b.id && mode === 'place' ? 'border-amber-300 scale-110' : b.premium ? 'border-amber-500/70' : 'border-slate-600'}`}
+                  style={{ background: b.color, opacity: b.id === 9 || b.id === 29 || b.id === 30 ? 0.75 : 1 }}
                 >
                   {i < 9 && <span className="absolute left-0.5 top-0 text-[8px] font-black text-white drop-shadow">{i + 1}</span>}
+                  {b.premium && <span className="absolute right-0 bottom-0 rounded-sm bg-slate-950/80 px-0.5 text-[8px] font-black text-amber-300 leading-tight">{isAdmin ? '∞' : inv[b.id] || 0}</span>}
                 </button>
               ))}
             </div>
@@ -533,8 +620,44 @@ export default function App() {
       )}
 
       {toast && (
-        <div key={toast.k} className="absolute inset-x-0 top-20 flex justify-center pointer-events-none">
-          <div className="rounded-xl bg-rose-950/90 border border-rose-400/60 px-3 py-1.5 text-xs font-bold text-rose-100">{toast.t}</div>
+        <div key={toast.k} className="absolute inset-x-0 top-[38%] flex justify-center pointer-events-none px-4">
+          <div className={`rounded-xl border-2 px-4 py-2 text-sm font-black shadow-lg ${toast.t.startsWith('✅') ? 'bg-emerald-950/90 border-emerald-400 text-emerald-100' : 'bg-rose-950/90 border-rose-400 text-rose-100'}`}>{toast.t}</div>
+        </div>
+      )}
+
+      {shopOpen && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3" onPointerDown={(e) => e.target === e.currentTarget && setShopOpen(false)}>
+          <div className="w-full max-w-lg max-h-[85%] flex flex-col rounded-2xl bg-slate-900 border-2 border-amber-400/60">
+            <div className="flex items-center gap-2 px-4 py-3 border-b border-slate-700">
+              <div className="font-black text-amber-300">🛒 블록 상점</div>
+              <div className="text-[11px] text-slate-400">{shop.sol !== null ? `신청 가능 ${shop.sol} SOL` : member ? '…' : '멤버로 들어와야 살 수 있어요'}</div>
+              <button type="button" onClick={() => setShopOpen(false)} className="ml-auto text-slate-400 cursor-pointer px-1">✕</button>
+            </div>
+            <div className="px-4 pt-2 text-[10px] text-slate-500">특별 블록은 64개 묶음 · 놓을 때 보관함에서 1개씩 · 내가 놓은 걸 내가 부수면 1개 돌려받아요. 이번 시즌 신청 가능 SOL 에서 빠져요.</div>
+            <div className="overflow-y-auto p-3 grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {shop.items.map((it) => {
+                const b = it.block ? BLOCKS.find((x) => x.id === it.block) : null;
+                return (
+                  <div key={it.item} className="rounded-xl bg-slate-800 border border-slate-600 p-2 flex flex-col gap-1">
+                    <div className="flex items-center gap-2">
+                      <div className="w-7 h-7 rounded-md border border-slate-500 shrink-0 flex items-center justify-center text-sm" style={{ background: b?.color || '#5fa83a' }}>{b ? '' : '➕'}</div>
+                      <div className="min-w-0">
+                        <div className="text-[12px] font-black truncate">{it.name}</div>
+                        <div className="text-[10px] text-slate-400">{it.item === 'extra' ? `추가 ${extra}개 보유` : `보관함 ${inv[it.block!] || 0}개`}</div>
+                      </div>
+                    </div>
+                    {it.desc && <div className="text-[9px] text-slate-500 leading-tight">{it.desc}</div>}
+                    <div className="flex gap-1 mt-auto">
+                      <button type="button" disabled={!!buying} onClick={() => buy(it, 1)} className="flex-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-[10px] font-black py-1 cursor-pointer disabled:opacity-50">
+                        {it.qty}개 · {it.sol} SOL
+                      </button>
+                      <button type="button" disabled={!!buying} onClick={() => buy(it, 5)} className="rounded-lg bg-slate-700 hover:bg-slate-600 text-amber-200 text-[10px] font-black px-1.5 cursor-pointer disabled:opacity-50">×5</button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
         </div>
       )}
 

@@ -44,8 +44,22 @@ public partial class CraneGame
         new[] { 19, 19, 19, 0 },// 18 검정
         new[] { 20, 20, 20, 0 },// 19 금
         new[] { 21, 21, 21, 0 },// 20 울타리 (시스템)
+        // ---- 🪙 SOL 상점 블록 ----
+        new[] { 22, 22, 22, 0 },// 21 다이아 블록
+        new[] { 23, 23, 23, 0 },// 22 석영
+        new[] { 24, 24, 24, 0 },// 23 랜턴
+        new[] { 28, 25, 28, 0 },// 24 책장 (위·아래 짙은 판자)
+        new[] { 26, 26, 26, 1 },// 25 벚꽃 잎
+        new[] { 27, 27, 27, 0 },// 26 이끼 돌벽돌
+        new[] { 28, 28, 28, 0 },// 27 짙은 판자
+        new[] { 29, 29, 29, 0 },// 28 기와 지붕
+        new[] { 30, 30, 30, 1 },// 29 하늘 유리
+        new[] { 31, 31, 31, 1 },// 30 얼음
+        new[] { 32, 32, 32, 0 },// 31 자수정
+        new[] { 33, 34, 33, 0 },// 32 대리석 기둥
+        new[] { 35, 1, 2, 0 },  // 33 꽃밭
     };
-    const int V_BLOCKS = 20, V_FENCE = 20;
+    const int V_BLOCKS = 34, V_FENCE = 20;
     static bool VTrans(byte b) => b != 0 && VB[b][3] == 1;
 
     // ---- 상태 ----
@@ -127,12 +141,15 @@ public partial class CraneGame
         vlMeBody.localScale = Vector3.one * 1.4f;
         BuildAvatarBody(vlMeBody, (string)o["color"] ?? "#38bdf8", o["look"] as JObject);
         VTag(vlMe, (string)o["tag"]);
-        vlPos = new Vector3(48f, VillageTopY(48, 48), 48f);
+        int spx = 48, spz = 48;
+        if (o["spawn"] is JObject sp) { spx = Mathf.Clamp((int)(sp["x"] ?? 48), 0, VW - 1); spz = Mathf.Clamp((int)(sp["z"] ?? 48), 0, VW - 1); }
+        vlPos = new Vector3(spx + 0.5f, VillageTopY(spx, spz), spz + 0.5f);
+        if (o["spawn"] is JObject sp2 && sp2["yaw"] != null) vlMe.localRotation = Quaternion.Euler(0, (float)sp2["yaw"], 0);
         vlVel = Vector3.zero; vlGround = false; vlStepVis = 0f;
         vlMe.localPosition = vlPos;
 
         // 카메라: 3인칭 (아바타 뒤 위)
-        camYaw = camYawGoal = 0f; camPitch = camPitchGoal = 28f; camDist = camDistGoal = 7.5f;
+        camYaw = camYawGoal = vlMe.localEulerAngles.y; camPitch = camPitchGoal = 28f; camDist = camDistGoal = 7.5f;
         camTarget = camTargetGoal = V_O + vlPos + new Vector3(0, 1.5f, 0);
         Emit("village_ready", new JObject { ["loaded"] = loaded });
     }
@@ -147,7 +164,7 @@ public partial class CraneGame
         vlPlayers.Clear();
     }
 
-    public void JsVillageSelect(string id) { if (byte.TryParse(id, out var b) && b >= 1 && b < V_BLOCKS) vlSel = b; }
+    public void JsVillageSelect(string id) { if (byte.TryParse(id, out var b) && b >= 1 && b < V_BLOCKS && b != V_FENCE) vlSel = b; }
     public void JsVillageMode(string m) { vlBreak = m == "break"; if (vlHL) vlHL.GetComponent<Renderer>().sharedMaterial = vlBreak ? vlMatHlBreak : vlMatHlPlace; }
     public void JsVillageJump(string _ = "") { if (vlMode) vlJumpReq = true; }
 
@@ -299,7 +316,7 @@ public partial class CraneGame
     }
 
     // 아틀라스: 8열 × 4행, 타일 16px
-    const int VT_COLS = 8, VT_ROWS = 4, VT_PX = 16;
+    const int VT_COLS = 8, VT_ROWS = 8, VT_PX = 16;
     void VTileUv(int tile, int face)
     {
         float tw = 1f / VT_COLS, th = 1f / VT_ROWS, e = 0.5f / (VT_COLS * VT_PX);
@@ -347,6 +364,21 @@ public partial class CraneGame
         for (int i = 0; i < 8; i++) { var wc = Hex(wool[i]); Tile(12 + i, (x, y) => J((x + y) % 4 == 0 ? wc * 0.9f : wc, 0.08f)); }
         Tile(20, (x, y) => { bool hi = (x + y) % 9 == 0 || x == 1 || y == 14; return J(hi ? Hex("#fff3a0") : Hex("#e6b422"), 0.08f); });
         Tile(21, (x, y) => J(x < 2 || x > 13 || y % 7 == 0 ? Hex("#4a3320") : Hex("#6b4a2b"), 0.12f));
+        // ---- 🪙 상점 블록 (직접 그린 도트) ----
+        Tile(22, (x, y) => { bool edge = x == 0 || y == 0 || x == 15 || y == 15; bool gem = ((x + y) % 5 == 0) || ((x - y + 16) % 7 == 0); return edge ? J(Hex("#1b9c9c"), 0.05f) : gem ? J(Hex("#d9fffb"), 0.05f) : J(Hex("#4fe3e0"), 0.12f); });
+        Tile(23, (x, y) => J((x == 0 || y == 0) ? Hex("#d6d2c8") : Hex("#f1eee6"), 0.04f));
+        Tile(24, (x, y) => { bool frame = x <= 1 || x >= 14 || y <= 1 || y >= 14 || x == 7 || x == 8 || y == 7 || y == 8; return frame ? J(Hex("#3b3b42"), 0.1f) : J((x + y) % 5 == 0 ? Hex("#fff7c2") : Hex("#ffcf4a"), 0.08f); });
+        Tile(25, (x, y) => { if (y == 0 || y == 15 || y == 7 || y == 8) return J(Hex("#5a3d22"), 0.1f); int book = x / 2; string[] bc = { "#b03a2e", "#2e6fd8", "#3fa34d", "#e6b422", "#8e44ad", "#c0392b", "#16a085", "#d35400" }; var c = Hex(bc[(book + (y > 7 ? 3 : 0)) % 8]); return x % 2 == 1 && N() < 0.3f ? J(c * 0.7f, 0.05f) : J(c, 0.12f); });
+        Tile(26, (x, y) => N() < 0.16f ? new Color(0, 0, 0, 0f) : J(N() < 0.25f ? Hex("#ffe4ef") : Hex("#f7a8c8"), 0.18f));
+        Tile(27, (x, y) => { bool m = y % 8 == 0 || x == ((y / 8) % 2 == 0 ? 0 : 8); var c = m ? Hex("#5b5f66") : (N() < 0.35f ? Hex("#5f8a3c") : Hex("#8b8f96")); return J(c, 0.15f); });
+        Tile(28, (x, y) => J((y % 4 == 0) || (x == ((y / 4) % 2 == 0 ? 5 : 13)) ? Hex("#2e1f12") : Hex("#4a3320"), 0.14f));
+        Tile(29, (x, y) => { int row = y / 4; bool line = y % 4 == 3 || (x + row * 4) % 8 == 0; return J(line ? Hex("#7a2a1d") : Hex("#b8442d"), 0.12f); });
+        Tile(30, (x, y) => (x == 0 || y == 0 || x == 15 || y == 15) ? new Color(0.55f, 0.85f, 1f, 0.95f) : new Color(0.45f, 0.78f, 1f, 0.35f));
+        Tile(31, (x, y) => { bool crack = (x == y) || (x == 15 - y && x > 8); return crack ? new Color(1f, 1f, 1f, 0.8f) : new Color(0.7f, 0.88f, 1f, 0.6f); });
+        Tile(32, (x, y) => { bool hi = (x * 3 + y * 5) % 11 == 0; return J(hi ? Hex("#e9d5ff") : ((x / 4 + y / 4) % 2 == 0 ? Hex("#8b5cf6") : Hex("#6d28d9")), 0.1f); });
+        Tile(33, (x, y) => { float d = Mathf.Max(Mathf.Abs(x - 7.5f), Mathf.Abs(y - 7.5f)); return J(d > 6 ? Hex("#d4d0c8") : Hex("#f4f2ee"), 0.05f); });
+        Tile(34, (x, y) => J(x <= 1 || x >= 14 ? Hex("#d4d0c8") : (x % 4 == 3 ? Hex("#e2dfd8") : Hex("#f4f2ee")), 0.05f));
+        Tile(35, (x, y) => { float r = N(); return r < 0.06f ? J(Hex("#f1c40f"), 0.1f) : r < 0.12f ? J(Hex("#ff6fa5"), 0.1f) : r < 0.16f ? J(Hex("#ffffff"), 0.05f) : J(Hex("#5fa83a"), 0.28f); });
         var t = new Texture2D(W, H, TextureFormat.RGBA32, false) { filterMode = FilterMode.Point, wrapMode = TextureWrapMode.Clamp, name = "Village Atlas" };
         t.SetPixels32(px); t.Apply(false, false);
         return t;
@@ -450,6 +482,8 @@ public partial class CraneGame
         byte cur = VGet(target.x, target.y, target.z);
         if (vlBreak) ok &= target.y > 0 && cur != 0 && cur != V_FENCE;
         else ok &= cur == 0 && !VBoxHitsMe(target);
+        string ruleWhy = VRuleBlock(target.x, target.z);
+        if (ruleWhy != null) ok = false;
         if (vlHL)
         {
             vlHL.gameObject.SetActive(true);
@@ -461,7 +495,7 @@ public partial class CraneGame
         if (click && !ok)
         {
             float dist = (center - (vlPos + new Vector3(0, 0.9f, 0))).magnitude;
-            string why = dist > V_REACH ? "너무 멀어요 (가까이 가서 눌러 주세요)" : vlBreak ? (target.y == 0 ? "바닥은 부술 수 없어요" : cur == V_FENCE ? "울타리는 바꿀 수 없어요" : "부술 블록이 없어요") : (cur != 0 ? "이미 블록이 있어요" : "내 몸이 있는 칸이에요");
+            string why = ruleWhy != null ? ruleWhy : dist > V_REACH ? "너무 멀어요 (가까이 가서 눌러 주세요)" : vlBreak ? (target.y == 0 ? "바닥은 부술 수 없어요" : cur == V_FENCE ? "울타리는 바꿀 수 없어요" : "부술 블록이 없어요") : (cur != 0 ? "이미 블록이 있어요" : "내 몸이 있는 칸이에요");
             Emit("village_miss", new JObject { ["reason"] = why });
         }
         if (!click || !ok) return;
@@ -505,6 +539,30 @@ public partial class CraneGame
         camYawGoal += dYaw;
         camPitchGoal = Mathf.Clamp(camPitchGoal + dPitch, 5f, 80f);
         if (zoom > 0f) camDistGoal = Mathf.Clamp(camDistGoal * zoom, 3f, 16f);
+    }
+
+    // ---- 편집 권한 (서버와 같은 규칙을 미리 검사 → 거절될 편집은 아예 하지 않음) ----
+    bool vrAdmin, vrHas; string vrMe = "";
+    RectInt vrPlaza = new RectInt(36, 36, 24, 24);
+    readonly List<(RectInt r, string owner)> vrPlots = new List<(RectInt, string)>();
+    /// {admin, me, plaza:{x0,z0,x1,z1}, plots:[{x0,z0,x1,z1,member}]}
+    public void JsVillageRules(string json)
+    {
+        JObject o; try { o = JObject.Parse(json); } catch { return; }
+        vrHas = true; vrAdmin = (bool?)o["admin"] ?? false; vrMe = (string)o["me"] ?? "";
+        if (o["plaza"] is JObject pz) vrPlaza = new RectInt((int)pz["x0"], (int)pz["z0"], (int)pz["x1"] - (int)pz["x0"] + 1, (int)pz["z1"] - (int)pz["z0"] + 1);
+        vrPlots.Clear();
+        if (o["plots"] is JArray arr) foreach (var p in arr) vrPlots.Add((new RectInt((int)p["x0"], (int)p["z0"], (int)p["x1"] - (int)p["x0"] + 1, (int)p["z1"] - (int)p["z0"] + 1), (string)p["member"]));
+    }
+    string VRuleBlock(int x, int z)
+    {
+        if (!vrHas || vrAdmin) return null;
+        if (string.IsNullOrEmpty(vrMe)) return "구경 중에는 지을 수 없어요 (멤버로 들어와 주세요)";
+        var c = new Vector2Int(x, z);
+        if (vrPlaza.Contains(c)) return "광장은 관리자만 꾸밀 수 있어요 (내 집 터나 공용 땅에 지어 주세요)";
+        foreach (var (r, owner) in vrPlots)
+            if (r.Contains(c)) return string.IsNullOrEmpty(owner) ? "빈 집 터예요 (주인 배정 전)" : owner == vrMe ? null : $"{owner}의 집 터예요";
+        return null;
     }
 
     static float PF(string[] p, int i) => p.Length > i && float.TryParse(p[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) ? v : 0f;
