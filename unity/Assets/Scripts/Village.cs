@@ -14,7 +14,7 @@ using UnityEngine.Rendering;
 public partial class CraneGame
 {
     // ---- 월드 상수 ----
-    const int VW = 96, VH = 32, VCS = 16, VCN = VW / VCS;   // 6×6 청크
+    const int VW = 128, VH = 32, VCS = 16, VCN = VW / VCS;  // 8×8 청크 (12-08 v3: 96→128)
     const int V_GROUND = 4;                                   // 지면 높이 (Y0 돌 · Y1~2 흙 · Y3 잔디)
     const float V_REACH = 6.5f;                               // 아바타에서 편집 가능 거리
     const float V_HALF = 0.3f, V_HEIGHT = 1.7f, V_GRAV = 22f, V_JUMP = 7.6f, V_SPEED = 4.3f;
@@ -92,7 +92,7 @@ public partial class CraneGame
         var sky = Hex("#8ec5ff");
         if (cam) { cam.clearFlags = CameraClearFlags.SolidColor; cam.backgroundColor = sky; }
         RenderSettings.fog = true; RenderSettings.fogMode = FogMode.Linear; RenderSettings.fogColor = sky;
-        RenderSettings.fogStartDistance = 38f; RenderSettings.fogEndDistance = 90f;
+        RenderSettings.fogStartDistance = 45f; RenderSettings.fogEndDistance = 115f;
         RenderSettings.ambientLight = Hex("#9aa7bd");
 
         vlRoot = new GameObject("Block Village").transform;
@@ -141,10 +141,15 @@ public partial class CraneGame
         vlMeBody.localScale = Vector3.one * 1.4f;
         BuildAvatarBody(vlMeBody, (string)o["color"] ?? "#38bdf8", o["look"] as JObject);
         VTag(vlMe, (string)o["tag"]);
-        int spx = 48, spz = 48;
-        if (o["spawn"] is JObject sp) { spx = Mathf.Clamp((int)(sp["x"] ?? 48), 0, VW - 1); spz = Mathf.Clamp((int)(sp["z"] ?? 48), 0, VW - 1); }
-        vlPos = new Vector3(spx + 0.5f, VillageTopY(spx, spz), spz + 0.5f);
-        if (o["spawn"] is JObject sp2 && sp2["yaw"] != null) vlMe.localRotation = Quaternion.Euler(0, (float)sp2["yaw"], 0);
+        // 시작 위치: {x, z, yaw, y?} (x·z 는 실수 좌표) — y 가 있으면 그 높이(마지막 위치), 막혀 있으면 그 칸 맨 위
+        float spx = 64f, spz = 92f;
+        if (o["spawn"] is JObject sp) { spx = Mathf.Clamp((float)(sp["x"] ?? 64f), 0.5f, VW - 0.5f); spz = Mathf.Clamp((float)(sp["z"] ?? 92f), 0.5f, VW - 0.5f); }
+        vlPos = new Vector3(spx, VillageTopY((int)spx, (int)spz), spz);
+        if (o["spawn"] is JObject sp2)
+        {
+            if (sp2["y"] != null) { var tryP = new Vector3(spx, (float)sp2["y"], spz); if (!VOverlap(tryP) && tryP.y >= 1f) vlPos = tryP; }
+            if (sp2["yaw"] != null) vlMe.localRotation = Quaternion.Euler(0, (float)sp2["yaw"], 0);
+        }
         vlVel = Vector3.zero; vlGround = false; vlStepVis = 0f;
         vlMe.localPosition = vlPos;
 
@@ -688,7 +693,7 @@ public partial class CraneGame
         var g = go.AddComponent<CraneGame>();
         g.Awake();
         g.simMode = true; g.embedded = false;
-        g.JsVillageEnter("{\"color\":\"#f472b6\"}");
+        g.JsVillageEnter("{\"color\":\"#f472b6\",\"spawn\":{\"x\":48.5,\"z\":48.5}}");
         g.VSteps(30);
         Debug.Log($"[VILLAGE] spawn pos={g.vlPos} ground={g.vlGround}");
         // 1) 앞(+z)으로 걷기: 카메라 yaw 0 → 앞 = +z
