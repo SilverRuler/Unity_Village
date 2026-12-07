@@ -502,8 +502,9 @@ export default function App() {
       if (!L) { lookRaf.current = 0; return; }
       const dt = Math.min(0.05, (t - last) / 1000);
       last = t;
-      const k = (v: number) => Math.sign(v) * Math.pow(Math.abs(v), 1.6); // 가운데는 미세하게
-      if (Math.abs(L.x) > 0.06 || Math.abs(L.y) > 0.06) send('JsCam', `${(k(L.x) * 160 * dt).toFixed(3)}|${(k(L.y) * 90 * dt).toFixed(3)}|0`);
+      // 12-08 민감도 50 → 85 (×1.7) + 덜 당겨도 잘 돌게 곡선 완화(1.6 → 1.2)
+      const k = (v: number) => Math.sign(v) * Math.pow(Math.abs(v), 1.2);
+      if (Math.abs(L.x) > 0.06 || Math.abs(L.y) > 0.06) send('JsCam', `${(k(L.x) * 272 * dt).toFixed(3)}|${(k(L.y) * 153 * dt).toFixed(3)}|0`);
       lookRaf.current = requestAnimationFrame(step);
     };
     lookRaf.current = requestAnimationFrame(step);
