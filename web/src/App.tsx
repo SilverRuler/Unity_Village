@@ -1,0 +1,576 @@
+/**
+ * 🧱 AIAL 블록 마을 — village.silverruler.cloud
+ *  서버: win.silverruler.cloud /api/village/{world,edit,sync,log} (같은 도메인 /api 로 nginx 프록시)
+ *  Unity: /unity (aial-village-unity WebGL). 입력은 전부 React → SendMessage('Game', ...)
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { BLOCKS, MEMBERS, lookForUnity, memberColor, nameTag, signImg } from './data';
+import { loadUnity, type UnityInstance } from './unity';
+
+const CID = (() => {
+  let id = localStorage.getItem('aial_client_id') || '';
+  if (!/^[\w-]{8,64}$/.test(id)) {
+    id = `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+    localStorage.setItem('aial_client_id', id);
+  }
+  return id;
+})();
+const IS_TOUCH = typeof window !== 'undefined' && (navigator.maxTouchPoints > 0 || 'ontouchstart' in window);
+
+type Plot = { n: number; x0: number; z0: number; x1: number; z1: number; member: string | null };
+type World = { seq: number; chunks: Record<string, string>; plots: Plot[]; myPlot: number | null; left: number | null; limit: number | null; admin: boolean };
+type LogRow = { member: string; kind: 'place' | 'break'; owner: string; count: number; at: number; area: string };
+
+function adminCreds(): { adminId: string; adminPw: string } | null {
+  try {
+    const v = JSON.parse(sessionStorage.getItem('aial_village_admin') || 'null');
+    return v?.adminId ? v : null;
+  } catch {
+    return null;
+  }
+}
+const adminHeaders = (): Record<string, string> => {
+  const a = adminCreds();
+  return a ? { 'x-admin-id': a.adminId, 'x-admin-pw': a.adminPw } : {};
+};
+
+/** 집 터 팻말 위치: 입구 옆, 광장 쪽을 보게 */
+function signSpot(p: Plot): { x: number; z: number; yaw: number } {
+  if (p.z1 < 36) return { x: p.x0 + 3, z: p.z1 + 1, yaw: 0 };
+  if (p.z0 > 59) return { x: p.x0 + 3, z: p.z0 - 1, yaw: 180 };
+  if (p.x1 < 36) return { x: p.x1 + 1, z: p.z0 + 3, yaw: 90 };
+  return { x: p.x0 - 1, z: p.z0 + 3, yaw: -90 };
+}
+const ago = (t: number) => {
+  const s = Math.max(0, Math.round((Date.now() - t) / 1000));
+  return s < 60 ? `${s}초 전` : s < 3600 ? `${Math.floor(s / 60)}분 전` : s < 86400 ? `${Math.floor(s / 3600)}시간 전` : `${Math.floor(s / 86400)}일 전`;
+};
+
+export default function App() {
+  const [member, setMember] = useState<string>(() => {
+    const q = new URLSearchParams(location.search).get('member') || localStorage.getItem('aial_gacha_member') || '';
+    return MEMBERS.includes(q) ? q : '';
+  });
+  const [picking, setPicking] = useState(true);
+  const [err, setErr] = useState('');
+  const [loadPct, setLoadPct] = useState(0);
+  const [inWorld, setInWorld] = useState(false);
+  const [sel, setSel] = useState(8);
+  const [mode, setMode] = useState<'place' | 'break'>('place');
+  const [left, setLeft] = useState<number | null>(null);
+  const [limit, setLimit] = useState<number | null>(null);
+  const [myPlot, setMyPlot] = useState<number | null>(null);
+  const [online, setOnline] = useState<string[]>([]);
+  const [toast, setToast] = useState<{ t: string; k: number } | null>(null);
+  const [logOpen, setLogOpen] = useState(false);
+  const [logFilter, setLogFilter] = useState<'all' | 'break' | 'mine'>('all');
+  const [logRows, setLogRows] = useState<LogRow[]>([]);
+  const [isAdmin, setIsAdmin] = useState(() => !!adminCreds());
+
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const unityRef = useRef<UnityInstance | null>(null);
+  const unityReady = useRef<Promise<void> | null>(null);
+  const readyResolve = useRef<(() => void) | null>(null);
+  const memberRef = useRef(member);
+  memberRef.current = member;
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const seqRef = useRef(0);
+  const posRef = useRef<{ x: number; y: number; z: number; yaw: number } | null>(null);
+  const pendingOps = useRef<{ x: number; y: number; z: number; b: number; from: number }[]>([]);
+  const looksRef = useRef<Record<string, Record<string, string>>>({});
+  const plotsRef = useRef<Plot[]>([]);
+  const inWorldRef = useRef(false);
+  inWorldRef.current = inWorld;
+
+  const send = useCallback((method: string, arg: string | number = '') => unityRef.current?.SendMessage('Game', method, arg), []);
+  const say = useCallback((t: string) => setToast({ t, k: Date.now() }), []);
+  useEffect(() => {
+    if (!toast) return;
+    const id = setTimeout(() => setToast(null), 2200);
+    return () => clearTimeout(id);
+  }, [toast]);
+
+  // ---------- 서버 ----------
+  const loadLooks = useCallback(async () => {
+    try {
+      const d = await (await fetch(`/api/arcade/look?_t=${Date.now()}`, { cache: 'no-store' })).json();
+      if (d?.success && d.looks) looksRef.current = d.looks;
+    } catch { /* */ }
+  }, []);
+
+  const pushSigns = useCallback(async (plots: Plot[]) => {
+    const arr = await Promise.all(plots.map(async (p) => ({ ...signSpot(p), img: await signImg(p.n, p.member) })));
+    send('JsVillageSigns', JSON.stringify(arr));
+  }, [send]);
+
+  const enterWorld = useCallback(async (who: string) => {
+    setErr('');
+    const r = await fetch(`/api/village/world?member=${encodeURIComponent(who)}&cid=${CID}&_t=${Date.now()}`, { cache: 'no-store', headers: adminHeaders() });
+    const d = (await r.json().catch(() => null)) as (World & { success: boolean; message?: string }) | null;
+    if (!d?.success) throw new Error(d?.message || '마을 정보를 받지 못했어요');
+    await unityReady.current;
+    await loadLooks();
+    seqRef.current = d.seq;
+    plotsRef.current = d.plots;
+    setLeft(d.left);
+    setLimit(d.limit);
+    setMyPlot(d.myPlot);
+    const look = who ? lookForUnity(looksRef.current[who]) : undefined;
+    send('JsVillageEnter', JSON.stringify({ color: memberColor(who), look, tag: who ? await nameTag(who, true) : '', chunks: d.chunks }));
+    send('JsVillageSelect', String(sel));
+    send('JsVillageMode', modeRef.current);
+    pushSigns(d.plots);
+    setInWorld(true);
+  }, [loadLooks, pushSigns, send, sel]);
+
+  // Unity 로드 (한 번)
+  useEffect(() => {
+    if (unityReady.current || !canvasRef.current) return;
+    unityReady.current = new Promise<void>((res) => (readyResolve.current = res));
+    loadUnity(canvasRef.current, (p) => setLoadPct(Math.round(p * 100)), (type, data) => onUnity.current(type, data))
+      .then((u) => {
+        unityRef.current = u;
+      })
+      .catch((e) => setErr(String(e?.message || e)));
+  }, []);
+
+  // 편집 묶어 보내기
+  const flushEdits = useCallback(async () => {
+    const ops = pendingOps.current.splice(0);
+    if (!ops.length) return;
+    const a = adminCreds();
+    try {
+      const r = await fetch('/api/village/edit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ member: memberRef.current, cid: CID, ops: ops.map(({ x, y, z, b }) => ({ x, y, z, b })), ...(a || {}) }),
+      });
+      const d = await r.json().catch(() => null);
+      if (!d?.success) {
+        send('JsVillageApply', JSON.stringify({ ops: ops.map((o) => ({ x: o.x, y: o.y, z: o.z, b: o.from })) }));
+        say(d?.message || '저장하지 못했어요');
+        return;
+      }
+      if (d.rejected?.length) {
+        send('JsVillageApply', JSON.stringify({ ops: d.rejected.map((o: any) => ({ x: o.x, y: o.y, z: o.z, b: o.b })) }));
+        say(d.rejected[0].reason);
+      }
+      if (typeof d.left === 'number') setLeft(d.left);
+    } catch {
+      send('JsVillageApply', JSON.stringify({ ops: ops.map((o) => ({ x: o.x, y: o.y, z: o.z, b: o.from })) }));
+      say('연결이 불안정해요');
+    }
+  }, [say, send]);
+  const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Unity 이벤트
+  const onUnity = useRef<(type: string, d: any) => void>(() => {});
+  onUnity.current = (type, d) => {
+    if (type === 'unity_ready') readyResolve.current?.();
+    else if (type === 'village_pos') posRef.current = d;
+    else if (type === 'village_miss') say(d.reason);
+    else if (type === 'village_edit') {
+      for (const o of d.ops || []) pendingOps.current.push(o);
+      if (!flushTimer.current) flushTimer.current = setTimeout(() => { flushTimer.current = null; flushEdits(); }, 150);
+    }
+  };
+
+  // 1초 동기화
+  useEffect(() => {
+    if (!inWorld) return;
+    let stop = false;
+    let busy = false;
+    const players = new Map<string, string>();
+    const tick = async () => {
+      if (busy || stop) return;
+      busy = true;
+      try {
+        const me = memberRef.current;
+        const r = await fetch('/api/village/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ member: me, cid: CID, since: seqRef.current, pos: posRef.current }),
+        });
+        const d = await r.json().catch(() => null);
+        if (d?.kicked) {
+          setErr(d.message);
+          setInWorld(false);
+          setPicking(true);
+          return;
+        }
+        if (!d?.success) return;
+        if (d.resync) {
+          await enterWorld(me);
+          return;
+        }
+        if (d.ops?.length) {
+          send('JsVillageApply', JSON.stringify({ ops: d.ops }));
+          // 다른 사람 편집으로 집 터 주인이 바뀌진 않지만, 새 멤버가 들어오면 팻말 갱신
+        }
+        seqRef.current = Math.max(seqRef.current, d.seq);
+        const list = await Promise.all(
+          (d.players || []).map(async (p: any) => {
+            const look = looksRef.current[p.member];
+            if (!players.has(p.member)) players.set(p.member, await nameTag(p.member));
+            return { ...p, color: memberColor(p.member), look: lookForUnity(look), sig: JSON.stringify(look || {}), tag: players.get(p.member) };
+          })
+        );
+        send('JsVillagePlayers', JSON.stringify(list));
+        setOnline(list.map((p) => p.member));
+      } catch { /* 다음 틱 */ } finally {
+        busy = false;
+      }
+    };
+    tick();
+    const id = setInterval(tick, 1000);
+    const lk = setInterval(loadLooks, 30_000);
+    return () => {
+      stop = true;
+      clearInterval(id);
+      clearInterval(lk);
+    };
+  }, [inWorld, enterWorld, loadLooks, send]);
+
+  // 집 터 주인 바뀜 반영 (30초)
+  useEffect(() => {
+    if (!inWorld) return;
+    const id = setInterval(async () => {
+      try {
+        const d = await (await fetch(`/api/village/world?_t=${Date.now()}`, { cache: 'no-store' })).json();
+        if (d?.success && JSON.stringify(d.plots) !== JSON.stringify(plotsRef.current)) {
+          plotsRef.current = d.plots;
+          pushSigns(d.plots);
+        }
+      } catch { /* */ }
+    }, 30_000);
+    return () => clearInterval(id);
+  }, [inWorld, pushSigns]);
+
+  // ---------- 조작 ----------
+  const select = useCallback((id: number) => {
+    setSel(id);
+    send('JsVillageSelect', String(id));
+    setMode('place');
+    send('JsVillageMode', 'place');
+  }, [send]);
+  const toggleMode = useCallback((m?: 'place' | 'break') => {
+    const next = m ?? (modeRef.current === 'place' ? 'break' : 'place');
+    setMode(next);
+    send('JsVillageMode', next);
+  }, [send]);
+
+  // 키보드
+  useEffect(() => {
+    if (!inWorld) return;
+    const keys = new Set<string>();
+    const pushMove = () => {
+      const x = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+      const y = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
+      send('JsMove', `${x}|${y}|${keys.has('ShiftLeft') || keys.has('ShiftRight') ? 1 : 0}`);
+    };
+    const down = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement) return;
+      if (e.code === 'Space') { e.preventDefault(); send('JsVillageJump'); return; }
+      if (/^Digit[1-9]$/.test(e.code)) { select(Number(e.code.slice(5))); return; }
+      if (e.code === 'KeyQ') { toggleMode(); return; }
+      if (e.code === 'KeyR') { send('JsCam', 'reset'); return; }
+      if (/^(Key[WASD]|Arrow\w+|Shift\w+)$/.test(e.code)) {
+        if (e.code.startsWith('Arrow')) e.preventDefault();
+        keys.add(e.code);
+        pushMove();
+      }
+    };
+    const up = (e: KeyboardEvent) => { if (keys.delete(e.code)) pushMove(); };
+    const blur = () => { keys.clear(); pushMove(); };
+    window.addEventListener('keydown', down);
+    window.addEventListener('keyup', up);
+    window.addEventListener('blur', blur);
+    return () => {
+      window.removeEventListener('keydown', down);
+      window.removeEventListener('keyup', up);
+      window.removeEventListener('blur', blur);
+    };
+  }, [inWorld, select, send, toggleMode]);
+
+  // 화면 포인터: 클릭/탭 = 놓기·부수기, 드래그 = 시점, 휠·핀치 = 확대
+  const ptrs = useRef(new Map<number, { x: number; y: number; sx: number; sy: number; moved: boolean; btn: number }>());
+  const pinch = useRef(0);
+  const norm = (e: { clientX: number; clientY: number }, el: HTMLElement) => {
+    const r = el.getBoundingClientRect();
+    return `${((e.clientX - r.left) / r.width).toFixed(4)}|${((e.clientY - r.top) / r.height).toFixed(4)}`;
+  };
+  const onDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    ptrs.current.set(e.pointerId, { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false, btn: e.button });
+    if (ptrs.current.size === 2) {
+      const [a, b] = [...ptrs.current.values()];
+      pinch.current = Math.hypot(a.x - b.x, a.y - b.y);
+    }
+  };
+  const onMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const p = ptrs.current.get(e.pointerId);
+    if (!p) {
+      if (e.pointerType === 'mouse') send('JsPoint', `${norm(e, e.currentTarget)}|0`);
+      return;
+    }
+    const dx = e.clientX - p.x, dy = e.clientY - p.y;
+    p.x = e.clientX; p.y = e.clientY;
+    if (Math.hypot(p.x - p.sx, p.y - p.sy) > 6) p.moved = true;
+    if (ptrs.current.size === 2) {
+      const [a, b] = [...ptrs.current.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      if (pinch.current > 0 && d > 0) send('JsCam', `0|0|${(pinch.current / d).toFixed(4)}`);
+      pinch.current = d;
+      return;
+    }
+    if (p.moved) send('JsCam', `${(dx * 0.3).toFixed(2)}|${(dy * 0.2).toFixed(2)}|0`);
+    if (e.pointerType === 'mouse') send('JsPoint', `${norm(e, e.currentTarget)}|0`);
+  };
+  const onUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const p = ptrs.current.get(e.pointerId);
+    ptrs.current.delete(e.pointerId);
+    if (ptrs.current.size < 2) pinch.current = 0;
+    if (!p || p.moved) return;
+    const at = norm(e, e.currentTarget);
+    if (p.btn === 2) {
+      // PC 우클릭 = 부수기
+      send('JsVillageMode', 'break');
+      send('JsPoint', `${at}|1`);
+      send('JsVillageMode', modeRef.current);
+      return;
+    }
+    if (p.btn !== 0) return;
+    send('JsPoint', `${at}|0`);
+    send('JsPoint', `${at}|1`);
+  };
+  const onWheel = (e: React.WheelEvent) => send('JsCam', `0|0|${e.deltaY > 0 ? 1.1 : 0.9}`);
+
+  // 터치 스틱
+  const stick = useRef<{ id: number; cx: number; cy: number } | null>(null);
+  const [knob, setKnob] = useState<{ x: number; y: number } | null>(null);
+  const stickDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const r = e.currentTarget.getBoundingClientRect();
+    stick.current = { id: e.pointerId, cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+    stickMove(e);
+  };
+  const stickMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const s = stick.current;
+    if (!s || s.id !== e.pointerId) return;
+    e.stopPropagation();
+    let dx = (e.clientX - s.cx) / 48, dy = (e.clientY - s.cy) / 48;
+    const m = Math.hypot(dx, dy);
+    if (m > 1) { dx /= m; dy /= m; }
+    setKnob({ x: dx, y: dy });
+    send('JsMove', `${dx.toFixed(3)}|${(-dy).toFixed(3)}|${m > 0.95 ? 1 : 0}`);
+  };
+  const stickUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (stick.current?.id !== e.pointerId) return;
+    e.stopPropagation();
+    stick.current = null;
+    setKnob(null);
+    send('JsMove', '0|0|0');
+  };
+
+  // 기록
+  useEffect(() => {
+    if (!logOpen) return;
+    let stop = false;
+    const load = async () => {
+      try {
+        const d = await (await fetch(`/api/village/log?filter=${logFilter}&member=${encodeURIComponent(member)}&_t=${Date.now()}`, { cache: 'no-store' })).json();
+        if (!stop && d?.success) setLogRows(d.rows);
+      } catch { /* */ }
+    };
+    load();
+    const id = setInterval(load, 5000);
+    return () => { stop = true; clearInterval(id); };
+  }, [logOpen, logFilter, member]);
+
+  const start = async (who: string) => {
+    setMember(who);
+    if (who) localStorage.setItem('aial_gacha_member', who);
+    setPicking(false);
+    try {
+      await enterWorld(who);
+    } catch (e: any) {
+      setErr(String(e?.message || e));
+      setPicking(true);
+    }
+  };
+  const adminLogin = () => {
+    const id = prompt('관리자 아이디');
+    if (!id) return;
+    const pw = prompt('관리자 비밀번호') || '';
+    sessionStorage.setItem('aial_village_admin', JSON.stringify({ adminId: id, adminPw: pw }));
+    setIsAdmin(true);
+  };
+
+  const myPlotInfo = myPlot ? plotsRef.current.find((p) => p.n === myPlot) : null;
+
+  return (
+    <div className="fixed inset-0 bg-[#8ec5ff]" onContextMenu={(e) => e.preventDefault()}>
+      <canvas id="aial-village-canvas" ref={canvasRef} className="absolute inset-0 w-full h-full block pointer-events-none" />
+
+      {inWorld && (
+        <div
+          className="absolute inset-0 touch-none"
+          onPointerDown={onDown}
+          onPointerMove={onMove}
+          onPointerUp={onUp}
+          onPointerCancel={onUp}
+          onWheel={onWheel}
+        />
+      )}
+
+      {/* 위: 정보 */}
+      {inWorld && (
+        <div className="absolute inset-x-0 top-2 flex justify-center pointer-events-none px-24">
+          <div className="rounded-xl bg-slate-950/80 border border-emerald-400/50 px-3 py-1.5 text-[11px] font-bold text-center leading-snug">
+            🧱 블록 마을 · {member || '구경 중'}
+            {myPlotInfo && <span className="text-amber-300"> · 내 집 터 #{myPlotInfo.n}</span>}
+            {left !== null && <span className="text-emerald-300"> · 오늘 남은 블록 {left}/{limit}</span>}
+            {isAdmin && <span className="text-rose-300"> · 관리자</span>}
+            <div className="text-[10px] text-slate-400 font-normal">
+              {IS_TOUCH ? '탭: 놓기/부수기 · 드래그: 시점 · 두 손가락: 확대 · 스틱: 이동' : 'WASD 이동 · Shift 달리기 · Space 점프 · 좌클릭 놓기 · 우클릭 부수기 · 드래그 시점 · 휠 확대 · 1~9 블록 · Q 전환 · R 시점 초기화'}
+            </div>
+          </div>
+        </div>
+      )}
+      {inWorld && (
+        <div className="absolute left-2 top-2 flex flex-col gap-1 items-start">
+          <a href="https://win.silverruler.cloud" className="rounded-lg bg-slate-900/90 border border-slate-600 px-2 py-1 text-[11px] font-bold text-slate-300">← 식사배틀</a>
+          <button type="button" onClick={() => setLogOpen((v) => !v)} className="rounded-lg bg-slate-900/90 border border-slate-600 px-2 py-1 text-[11px] font-bold text-slate-300 cursor-pointer">📜 기록</button>
+        </div>
+      )}
+      {inWorld && (
+        <div className="absolute right-2 top-2 rounded-lg bg-slate-950/80 border border-slate-700 px-2 py-1 text-[10px] text-slate-300 max-w-[30%] pointer-events-none">
+          <div className="font-black text-emerald-300">접속 {online.length + 1}명</div>
+          <div className="truncate">{[member || '나', ...online].join(' · ')}</div>
+        </div>
+      )}
+
+      {/* 기록 */}
+      {logOpen && (
+        <div className="absolute left-2 top-20 w-72 max-h-[60%] flex flex-col rounded-xl bg-slate-950/90 border border-slate-600 text-[11px]">
+          <div className="flex gap-1 p-1.5 border-b border-slate-700">
+            {(['all', 'break', 'mine'] as const).map((f) => (
+              <button key={f} type="button" onClick={() => setLogFilter(f)} className={`rounded px-2 py-0.5 font-bold cursor-pointer ${logFilter === f ? 'bg-emerald-600 text-white' : 'bg-slate-800 text-slate-300'}`}>
+                {f === 'all' ? '전체' : f === 'break' ? '부수기만' : '내 블록 부숨'}
+              </button>
+            ))}
+            <button type="button" onClick={() => setLogOpen(false)} className="ml-auto px-1.5 text-slate-400 cursor-pointer">✕</button>
+          </div>
+          <div className="overflow-y-auto p-1.5 space-y-1">
+            {!logRows.length && <div className="text-slate-500 p-2">기록이 없어요</div>}
+            {logRows.map((r, i) => (
+              <div key={i} className="flex gap-1.5">
+                <span className="text-slate-500 shrink-0 w-14">{ago(r.at)}</span>
+                <span>
+                  <b style={{ color: memberColor(r.member) }}>{r.member}</b>
+                  {r.kind === 'place' ? ` 블록 ${r.count}개 놓음` : r.owner && r.owner !== r.member ? <> 이(가) <b style={{ color: memberColor(r.owner) }}>{r.owner}</b>의 블록 {r.count}개 부숨</> : ` 블록 ${r.count}개 부숨`}
+                  <span className="text-slate-500"> · {r.area === 'plaza' ? '광장' : r.area === 'common' ? '공용' : `집 터 #${r.area.replace('plot', '')}`}</span>
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* 아래: 블록 막대 */}
+      {inWorld && (
+        <div className="absolute inset-x-0 bottom-2 flex flex-col items-center gap-1.5 pointer-events-none">
+          <div className="flex items-center gap-1.5 pointer-events-auto">
+            <button type="button" onClick={() => toggleMode()} className={`rounded-lg px-2.5 py-1.5 text-[11px] font-black border cursor-pointer text-white ${mode === 'break' ? 'bg-rose-600 border-rose-300' : 'bg-emerald-600 border-emerald-300'}`}>
+              {mode === 'break' ? '⛏ 부수기' : '🧱 놓기'}
+            </button>
+            <button type="button" onClick={() => send('JsCam', 'reset')} className="rounded-lg px-2 py-1.5 text-[11px] font-bold border bg-slate-800 border-slate-500 text-slate-200 cursor-pointer">🎥 시점</button>
+          </div>
+          <div className="max-w-full overflow-x-auto pointer-events-auto">
+            <div className="flex gap-1 px-2 py-1 rounded-xl bg-slate-950/80 border border-slate-700">
+              {BLOCKS.map((b, i) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  title={`${i < 9 ? `${i + 1}: ` : ''}${b.name}`}
+                  onClick={() => select(b.id)}
+                  className={`relative shrink-0 w-8 h-8 rounded-md border-2 cursor-pointer ${sel === b.id && mode === 'place' ? 'border-amber-300 scale-110' : 'border-slate-600'}`}
+                  style={{ background: b.color, opacity: b.id === 9 ? 0.7 : 1 }}
+                >
+                  {i < 9 && <span className="absolute left-0.5 top-0 text-[8px] font-black text-white drop-shadow">{i + 1}</span>}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 터치: 스틱 + 점프 */}
+      {inWorld && IS_TOUCH && (
+        <>
+          <div
+            className="absolute left-5 bottom-28 w-28 h-28 rounded-full bg-slate-950/35 border-2 border-white/30 touch-none"
+            onPointerDown={stickDown}
+            onPointerMove={stickMove}
+            onPointerUp={stickUp}
+            onPointerCancel={stickUp}
+          >
+            <div
+              className="absolute w-12 h-12 rounded-full bg-white/60 left-1/2 top-1/2 pointer-events-none"
+              style={{ transform: `translate(calc(-50% + ${(knob?.x || 0) * 40}px), calc(-50% + ${(knob?.y || 0) * 40}px))` }}
+            />
+          </div>
+          <button
+            type="button"
+            onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); send('JsVillageJump'); }}
+            className="absolute right-6 bottom-32 w-16 h-16 rounded-full bg-sky-600/80 border-2 border-sky-200 text-white font-black text-sm touch-none"
+          >
+            ⤒
+          </button>
+        </>
+      )}
+
+      {toast && (
+        <div key={toast.k} className="absolute inset-x-0 top-20 flex justify-center pointer-events-none">
+          <div className="rounded-xl bg-rose-950/90 border border-rose-400/60 px-3 py-1.5 text-xs font-bold text-rose-100">{toast.t}</div>
+        </div>
+      )}
+
+      {/* 멤버 선택 */}
+      {picking && (
+        <div className="absolute inset-0 flex items-center justify-center bg-slate-950/85 p-4">
+          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-emerald-500/40 p-5 text-center">
+            <div className="text-2xl font-black text-emerald-300">🧱 AIAL 블록 마을</div>
+            <div className="text-xs text-slate-400 mt-1">12명이 함께 짓는 마을 · 내 집 터는 나만, 공용 땅은 모두가 (부순 기록은 남아요)</div>
+            <div className="grid grid-cols-3 gap-2 mt-4">
+              {MEMBERS.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => start(m)}
+                  className={`rounded-xl border-2 px-2 py-2 text-sm font-black cursor-pointer ${member === m ? 'bg-slate-700' : 'bg-slate-800'} hover:bg-slate-700`}
+                  style={{ borderColor: memberColor(m), color: memberColor(m) }}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+            <div className="flex justify-center gap-2 mt-3">
+              <button type="button" onClick={() => start('')} className="rounded-lg bg-slate-800 border border-slate-600 px-3 py-1.5 text-xs font-bold text-slate-300 cursor-pointer">👀 구경만 하기</button>
+              {!isAdmin && <button type="button" onClick={adminLogin} className="rounded-lg bg-slate-800 border border-slate-700 px-2 py-1.5 text-[10px] text-slate-500 cursor-pointer">관리자</button>}
+            </div>
+            {loadPct < 100 && <div className="mt-3 text-[11px] text-slate-500">마을 엔진 받는 중… {loadPct}%</div>}
+            {err && <div className="mt-3 text-xs font-bold text-rose-300">{err}</div>}
+          </div>
+        </div>
+      )}
+      {!picking && !inWorld && (
+        <div className="absolute inset-0 flex items-center justify-center text-sm font-bold text-slate-800">
+          {err || `마을로 가는 중… ${loadPct < 100 ? `${loadPct}%` : ''}`}
+        </div>
+      )}
+    </div>
+  );
+}

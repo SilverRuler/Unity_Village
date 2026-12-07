@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <title>{{{ PRODUCT_NAME }}}</title>
+  <style>
+    html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #120d1f; touch-action: none; }
+    #unity-canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; background: #120d1f; }
+    #loader { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+              color: #fff; font-family: system-ui, -apple-system, "Malgun Gothic", sans-serif; gap: 14px; }
+    #bar { width: min(70vw, 360px); height: 12px; border-radius: 6px; background: #ffffff22; overflow: hidden; }
+    #fill { width: 0%; height: 100%; background: linear-gradient(90deg, #ec4899, #facc15); transition: width .15s; }
+    #msg { font-size: 14px; opacity: .8; }
+    #err { color: #fca5a5; font-size: 14px; max-width: 80vw; text-align: center; }
+  </style>
+</head>
+<body>
+  <canvas id="unity-canvas" tabindex="-1"></canvas>
+  <div id="loader">
+    <div style="font-size:22px;font-weight:700">AIAL 가챠</div>
+    <div id="bar"><div id="fill"></div></div>
+    <div id="msg">불러오는 중... (처음 한 번만 오래 걸리고, 다음부터는 캐시에서 바로 열립니다)</div>
+    <div id="err"></div>
+  </div>
+  <div id="dbg" style="display:none;position:fixed;left:0;right:0;bottom:0;max-height:40vh;overflow:auto;background:#000c;color:#fca5a5;font:12px monospace;padding:6px;z-index:9;white-space:pre-wrap"></div>
+  <script>
+    // ?debug=1 → Unity 오류를 화면 하단에 표시 (폰에서 콘솔 없이 확인용)
+    if (/[?&]debug=1/.test(location.search)) {
+      var dbg = document.getElementById("dbg"); dbg.style.display = "block";
+      var origErr = console.error;
+      console.error = function () { dbg.textContent += Array.prototype.join.call(arguments, " ") + "\n"; origErr.apply(console, arguments); };
+      window.addEventListener("error", function (e) { dbg.textContent += "[window] " + e.message + "\n"; });
+    }
+    var buildUrl = "Build";
+    var config = {
+      arguments: [],
+      dataUrl: buildUrl + "/{{{ DATA_FILENAME }}}",
+      frameworkUrl: buildUrl + "/{{{ FRAMEWORK_FILENAME }}}",
+#if USE_THREADS
+      workerUrl: buildUrl + "/{{{ WORKER_FILENAME }}}",
+#endif
+#if USE_WASM
+      codeUrl: buildUrl + "/{{{ CODE_FILENAME }}}",
+#endif
+#if MEMORY_FILENAME
+      memoryUrl: buildUrl + "/{{{ MEMORY_FILENAME }}}",
+#endif
+#if SYMBOLS_FILENAME
+      symbolsUrl: buildUrl + "/{{{ SYMBOLS_FILENAME }}}",
+#endif
+      streamingAssetsUrl: "StreamingAssets",
+      companyName: {{{ JSON.stringify(COMPANY_NAME) }}},
+      productName: {{{ JSON.stringify(PRODUCT_NAME) }}},
+      productVersion: {{{ JSON.stringify(PRODUCT_VERSION) }}},
+      devicePixelRatio: Math.min(window.devicePixelRatio || 1, 2),
+      matchWebGLToCanvasSize: true,
+    };
+    var canvas = document.querySelector("#unity-canvas");
+    var script = document.createElement("script");
+    script.src = buildUrl + "/{{{ LOADER_FILENAME }}}";
+    script.onload = function () {
+      createUnityInstance(canvas, config, function (p) {
+        document.querySelector("#fill").style.width = Math.round(p * 100) + "%";
+      }).then(function () {
+        document.querySelector("#loader").style.display = "none";
+      }).catch(function (e) {
+        document.querySelector("#err").textContent = "실행 실패: " + e;
+      });
+    };
+    document.body.appendChild(script);
+  </script>
+</body>
+</html>

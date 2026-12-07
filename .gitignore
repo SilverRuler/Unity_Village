@@ -1,0 +1,9 @@
+web/node_modules
+web/dist
+web/public/unity
+unity/Library
+unity/Temp
+unity/Logs
+unity/UserSettings
+*.log
+.env*
