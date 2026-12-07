@@ -491,6 +491,49 @@ export default function App() {
     send('JsMove', '0|0|0');
   };
 
+  // 📱 오른쪽 시점 스틱: 누르고 있는 동안 계속 회전 (오른쪽 = 오른쪽으로 돌기, 위 = 올려다보기)
+  const look = useRef<{ id: number; cx: number; cy: number; x: number; y: number } | null>(null);
+  const [lookKnob, setLookKnob] = useState<{ x: number; y: number } | null>(null);
+  const lookRaf = useRef(0);
+  const lookLoop = useCallback(() => {
+    let last = performance.now();
+    const step = (t: number) => {
+      const L = look.current;
+      if (!L) { lookRaf.current = 0; return; }
+      const dt = Math.min(0.05, (t - last) / 1000);
+      last = t;
+      const k = (v: number) => Math.sign(v) * Math.pow(Math.abs(v), 1.6); // 가운데는 미세하게
+      if (Math.abs(L.x) > 0.06 || Math.abs(L.y) > 0.06) send('JsCam', `${(k(L.x) * 160 * dt).toFixed(3)}|${(k(L.y) * 90 * dt).toFixed(3)}|0`);
+      lookRaf.current = requestAnimationFrame(step);
+    };
+    lookRaf.current = requestAnimationFrame(step);
+  }, [send]);
+  const lookSet = (e: React.PointerEvent<HTMLDivElement>) => {
+    const L = look.current;
+    if (!L || L.id !== e.pointerId) return;
+    let dx = (e.clientX - L.cx) / 48, dy = (e.clientY - L.cy) / 48;
+    const m = Math.hypot(dx, dy);
+    if (m > 1) { dx /= m; dy /= m; }
+    L.x = dx; L.y = dy;
+    setLookKnob({ x: dx, y: dy });
+  };
+  const lookDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.stopPropagation();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const r = e.currentTarget.getBoundingClientRect();
+    look.current = { id: e.pointerId, cx: r.left + r.width / 2, cy: r.top + r.height / 2, x: 0, y: 0 };
+    lookSet(e);
+    if (!lookRaf.current) lookLoop();
+  };
+  const lookMove = (e: React.PointerEvent<HTMLDivElement>) => { if (look.current?.id === e.pointerId) { e.stopPropagation(); lookSet(e); } };
+  const lookUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (look.current?.id !== e.pointerId) return;
+    e.stopPropagation();
+    look.current = null;
+    setLookKnob(null);
+  };
+  useEffect(() => () => cancelAnimationFrame(lookRaf.current), []);
+
   // 기록
   useEffect(() => {
     if (!logOpen) return;
@@ -551,7 +594,7 @@ export default function App() {
             {left !== null && <span className="text-emerald-300"> · 오늘 남은 블록 {left}/{limit}{extra > 0 ? ` (+추가 ${extra})` : ''}</span>}
             {isAdmin && <span className="text-rose-300"> · 관리자</span>}
             <div className="text-[10px] text-slate-400 font-normal">
-              {IS_TOUCH ? '탭: 놓기 · 꾹 누르기: 회수 · 드래그: 시점 · 두 손가락: 확대 · 스틱: 이동' : 'WASD 이동 · Shift 달리기 · Space 점프 · 좌클릭 놓기 · 우클릭 부수기 · 드래그 시점 · 휠 확대 · 1~0 블록 · Q 전환 · R 시점 초기화'}
+              {IS_TOUCH ? '탭: 놓기 · 꾹 누르기: 회수 · 왼쪽 스틱: 이동 · 오른쪽 스틱/드래그: 시점 · 두 손가락: 확대' : 'WASD 이동 · Shift 달리기 · Space 점프 · 좌클릭 놓기 · 우클릭 부수기 · 드래그 시점 · 휠 확대 · 1~0 블록 · Q 전환 · R 시점 초기화'}
             </div>
           </div>
         </div>
@@ -642,10 +685,24 @@ export default function App() {
               style={{ transform: `translate(calc(-50% + ${(knob?.x || 0) * 40}px), calc(-50% + ${(knob?.y || 0) * 40}px))` }}
             />
           </div>
+          {/* 오른쪽: 시점 스틱 (왼쪽 이동 스틱과 같은 크기) + 그 위 점프 */}
+          <div
+            className="absolute right-5 bottom-28 w-28 h-28 rounded-full bg-slate-950/35 border-2 border-white/30 touch-none"
+            onPointerDown={lookDown}
+            onPointerMove={lookMove}
+            onPointerUp={lookUp}
+            onPointerCancel={lookUp}
+          >
+            <div className="absolute inset-0 flex items-center justify-center text-[10px] font-black text-white/40 pointer-events-none">시점</div>
+            <div
+              className="absolute w-12 h-12 rounded-full bg-white/60 left-1/2 top-1/2 pointer-events-none"
+              style={{ transform: `translate(calc(-50% + ${(lookKnob?.x || 0) * 40}px), calc(-50% + ${(lookKnob?.y || 0) * 40}px))` }}
+            />
+          </div>
           <button
             type="button"
             onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); send('JsVillageJump'); }}
-            className="absolute right-6 bottom-32 w-16 h-16 rounded-full bg-sky-600/80 border-2 border-sky-200 text-white font-black text-sm touch-none"
+            className="absolute right-[2.75rem] bottom-[15.5rem] w-16 h-16 rounded-full bg-sky-600/80 border-2 border-sky-200 text-white font-black text-sm touch-none"
           >
             ⤒
           </button>
