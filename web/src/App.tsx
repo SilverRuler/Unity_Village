@@ -4,7 +4,7 @@
  *  Unity: /unity (aial-village-unity WebGL). 입력은 전부 React → SendMessage('Game', ...)
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BLOCKS, MEMBERS, isPremium, lookForUnity, memberColor, nameTag, signImg } from './data';
+import { BLOCKS, MEMBERS, bubbleImg, isPremium, landmarkSign, lookForUnity, memberColor, nameTag, signImg } from './data';
 import { loadUnity, type UnityInstance } from './unity';
 
 const CID = (() => {
@@ -18,8 +18,10 @@ const CID = (() => {
 const IS_TOUCH = typeof window !== 'undefined' && (navigator.maxTouchPoints > 0 || 'ontouchstart' in window);
 
 type Spot = { x: number; z: number; yaw: number };
+type Landmark = { key: string; name: string; icon: string; spawn: Spot; sign: Spot };
+type Chat = { id: number; m: string; t: string; at: number };
 type Plot = { n: number; x0: number; z0: number; x1: number; z1: number; member: string | null; spawn: Spot; sign: Spot };
-type World = { seq: number; chunks: Record<string, string>; plots: Plot[]; plaza: { x0: number; z0: number; x1: number; z1: number }; lastPos: (Spot & { y: number }) | null; myPlot: number | null; left: number | null; limit: number | null; inv: Record<string, number> | null; extra: number | null; admin: boolean };
+type World = { seq: number; chunks: Record<string, string>; plots: Plot[]; plaza: { x0: number; z0: number; x1: number; z1: number }; lastPos: (Spot & { y: number }) | null; landmarks: Landmark[]; myPlot: number | null; left: number | null; limit: number | null; inv: Record<string, number> | null; extra: number | null; admin: boolean };
 type ShopItem = { item: string; block?: number; house?: string; name: string; qty: number; sol: number; desc?: string };
 type LogRow = { member: string; kind: 'place' | 'break' | 'house'; owner: string; count: number; at: number; area: string; house?: string };
 
@@ -67,6 +69,13 @@ export default function App() {
   const [shop, setShop] = useState<{ items: ShopItem[]; sol: number | null }>({ items: [], sol: null });
   const [buying, setBuying] = useState('');
   const [pickOpen, setPickOpen] = useState(false);
+  const [goOpen, setGoOpen] = useState(false);
+  const [chats, setChats] = useState<Chat[]>([]);
+  const [chatOpen, setChatOpen] = useState(false);
+  const [chatText, setChatText] = useState('');
+  const chatSince = useRef(0);
+  const chatInput = useRef<HTMLInputElement>(null);
+  const landmarksRef = useRef<Landmark[]>([]);
   // 아래 막대 = 블록 10칸 (블록 선택·구매하면 맨 앞으로)
   const [hotbar, setHotbar] = useState<number[]>(() => {
     try {
@@ -122,7 +131,10 @@ export default function App() {
   const plazaRef = useRef({ x0: 36, z0: 36, x1: 59, z1: 59 });
   const pushSigns = useCallback(async (plots: Plot[]) => {
     send('JsVillageRules', JSON.stringify({ admin: !!adminCreds(), me: memberRef.current, plaza: plazaRef.current, plots }));
-    const arr = await Promise.all(plots.map(async (p) => ({ ...p.sign, img: await signImg(p.n, p.member) })));
+    const arr = [
+      ...(await Promise.all(plots.map(async (p) => ({ ...p.sign, img: await signImg(p.n, p.member) })))),
+      ...(await Promise.all(landmarksRef.current.map(async (l) => ({ ...l.sign, img: await landmarkSign(l.icon, l.name) })))),
+    ];
     send('JsVillageSigns', JSON.stringify(arr));
   }, [send]);
 
@@ -135,6 +147,7 @@ export default function App() {
     await loadLooks();
     seqRef.current = d.seq;
     plotsRef.current = d.plots;
+    landmarksRef.current = d.landmarks || [];
     if (d.plaza) plazaRef.current = d.plaza;
     cnt.current.admin = !!d.admin;
     syncCounts(d.left, d.extra, d.inv);
@@ -191,6 +204,48 @@ export default function App() {
   }, [say, send]);
   const hotRef = useRef<number[]>([]);
   hotRef.current = hotbar;
+  const openChat = () => {
+    if (!memberRef.current) { say('멤버로 들어와야 채팅할 수 있어요'); return; }
+    setChatOpen(true);
+    chatInput.current?.focus(); // 모바일 키보드는 터치와 같은 순간에 포커스해야 뜸 → 입력창은 항상 붙어 있음
+  };
+  const sendChat = async () => {
+    const t = chatText.trim();
+    if (!t) return;
+    setChatText('');
+    try {
+      const r = await fetch('/api/village/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ member: memberRef.current, cid: CID, text: t }) });
+      const d = await r.json().catch(() => null);
+      if (!d?.success) say(d?.message || '보내지 못했어요');
+      else send('JsVillageBubble', JSON.stringify({ member: '', img: await bubbleImg(t) }));
+    } catch { say('연결이 불안정해요'); }
+  };
+  // 🏠 멀리서 꾹/우클릭 → 산 집 통째 회수
+  const pickBusy = useRef(false);
+  const pickHouse = async (c: { x: number; y: number; z: number }) => {
+    if (pickBusy.current) return;
+    pickBusy.current = true;
+    try {
+      const w = await (await fetch('/api/village/house', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'which', member: memberRef.current, ...c }) })).json();
+      const h = w?.house;
+      if (!h) { say('멀리서는 산 집만 통째로 회수할 수 있어요 · 가까이 가면 블록을 하나씩 부술 수 있어요'); return; }
+      if (!h.mine && !cnt.current.admin) { say(`${h.member}님의 ${h.name}이에요`); return; }
+      if (!confirm(`🏠 ${h.name}을(를) 통째로 회수할까요?\n보관함에 1채가 돌아와서 언제든 다시 지을 수 있어요.`)) return;
+      const a = adminCreds();
+      const r = await fetch('/api/village/house', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'remove', member: memberRef.current, cid: CID, ...c, ...(cnt.current.admin && a ? a : {}) }) });
+      const d = await r.json().catch(() => null);
+      if (!d?.success) { say(d?.message || '회수하지 못했어요'); return; }
+      if (d.inv) syncCounts(cnt.current.left, d.extra, d.inv);
+      setToast({ t: `✅ ${d.message}`, k: Date.now() });
+    } catch { say('연결이 불안정해요'); } finally { pickBusy.current = false; }
+  };
+  const teleport = (sp: Spot, label: string) => {
+    send('JsTeleport', JSON.stringify(sp));
+    setGoOpen(false);
+    setToast({ t: `✅ ${label}(으)로 이동했어요`, k: Date.now() });
+  };
+  const [chatTick, setChatTick] = useState(0);
+  useEffect(() => { const id = setInterval(() => setChatTick((n) => n + 1), 5000); return () => clearInterval(id); }, []);
   const flushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Unity 이벤트
@@ -199,6 +254,7 @@ export default function App() {
     if (type === 'unity_ready') readyResolve.current?.();
     else if (type === 'village_pos') posRef.current = d;
     else if (type === 'village_miss') say(d.reason);
+    else if (type === 'village_pick') pickHouse(d);
     else if (type === 'village_edit') {
       const c = cnt.current;
       for (const o of d.ops || []) {
@@ -244,7 +300,7 @@ export default function App() {
         const r = await fetch('/api/village/sync', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ member: me, cid: CID, since: seqRef.current, pos: posRef.current }),
+          body: JSON.stringify({ member: me, cid: CID, since: seqRef.current, pos: posRef.current, chatSince: chatSince.current }),
         });
         const d = await r.json().catch(() => null);
         if (d?.kicked) {
@@ -272,6 +328,12 @@ export default function App() {
         );
         send('JsVillagePlayers', JSON.stringify(list));
         setOnline(list.map((p) => p.member));
+        if (d.chats?.length) {
+          const first = chatSince.current === 0;
+          chatSince.current = d.chats[d.chats.length - 1].id;
+          setChats((c) => [...c, ...d.chats].slice(-40));
+          if (!first) for (const c of d.chats as Chat[]) if (Date.now() - c.at < 15000) send('JsVillageBubble', JSON.stringify({ member: c.m === me ? '' : c.m, img: await bubbleImg(c.t) }));
+        }
       } catch { /* 다음 틱 */ } finally {
         busy = false;
       }
@@ -378,6 +440,7 @@ export default function App() {
       if (/^Digit[0-9]$/.test(e.code)) { const k = Number(e.code.slice(5)); const id = hotRef.current[k === 0 ? 9 : k - 1]; if (id) select(id); return; }
       if (e.code === 'KeyQ') { toggleMode(); return; }
       if (e.code === 'KeyR') { send('JsCam', 'reset'); return; }
+      if (e.code === 'Enter') { e.preventDefault(); keys.clear(); pushMove(); openChat(); return; }
       if (/^(Key[WASD]|Arrow\w+|Shift\w+)$/.test(e.code)) {
         if (e.code.startsWith('Arrow')) e.preventDefault();
         keys.add(e.code);
@@ -595,7 +658,7 @@ export default function App() {
             {left !== null && <span className="text-emerald-300"> · 오늘 남은 블록 {left}/{limit}{extra > 0 ? ` (+추가 ${extra})` : ''}</span>}
             {isAdmin && <span className="text-rose-300"> · 관리자</span>}
             <div className="text-[10px] text-slate-400 font-normal">
-              {IS_TOUCH ? '탭: 놓기 · 꾹 누르기: 회수 · 왼쪽 스틱: 이동 · 오른쪽 스틱/드래그: 시점 · 두 손가락: 확대' : 'WASD 이동 · Shift 달리기 · Space 점프 · 좌클릭 놓기 · 우클릭 부수기 · 드래그 시점 · 휠 확대 · 1~0 블록 · Q 전환 · R 시점 초기화'}
+              {IS_TOUCH ? '탭: 놓기 · 꾹: 블록 회수 (멀리 축소해서 꾹: 내 집 통째 회수) · 왼쪽 스틱: 이동 · 오른쪽 스틱: 시점 · 두 손가락: 확대' : 'WASD 이동 · Shift 달리기 · Space 점프 · 좌클릭 놓기 · 우클릭 부수기(멀리 축소하면 내 집 통째 회수) · 드래그 시점 · 휠 확대 · 1~0 블록 · Q 전환 · R 시점 초기화'}
             </div>
           </div>
         </div>
@@ -607,9 +670,13 @@ export default function App() {
         </div>
       )}
       {inWorld && (
-        <div className="absolute right-2 top-2 rounded-lg bg-slate-950/80 border border-slate-700 px-2 py-1 text-[10px] text-slate-300 max-w-[30%] pointer-events-none">
-          <div className="font-black text-emerald-300">접속 {online.length + 1}명</div>
-          <div className="truncate">{[member || '나', ...online].join(' · ')}</div>
+        <div className="absolute right-2 top-2 flex flex-col items-end gap-1 max-w-[34%]">
+          <div className="rounded-lg bg-slate-950/80 border border-slate-700 px-2 py-1 text-[10px] text-slate-300 max-w-full pointer-events-none">
+            <div className="font-black text-emerald-300">접속 {online.length + 1}명</div>
+            <div className="truncate">{[member || '나', ...online].join(' · ')}</div>
+          </div>
+          <button type="button" onClick={() => setGoOpen(true)} className="rounded-lg bg-violet-600 border border-violet-300 px-2 py-1 text-[11px] font-black text-white cursor-pointer">🚀 빠른 이동</button>
+          {!IS_TOUCH && <button type="button" onClick={openChat} className="rounded-lg bg-slate-800 border border-slate-500 px-2 py-1 text-[11px] font-bold text-slate-200 cursor-pointer">💬 채팅 (Enter)</button>}
         </div>
       )}
 
@@ -674,6 +741,13 @@ export default function App() {
       {/* 터치: 스틱 + 점프 */}
       {inWorld && IS_TOUCH && (
         <>
+          <button
+            type="button"
+            onClick={(e) => { e.stopPropagation(); openChat(); }}
+            className="absolute left-1/2 -translate-x-1/2 bottom-[8.25rem] w-14 h-14 rounded-full bg-emerald-600/85 border-2 border-emerald-200 text-white text-xl touch-none"
+          >
+            💬
+          </button>
           <div
             className="absolute left-5 bottom-28 w-28 h-28 rounded-full bg-slate-950/35 border-2 border-white/30 touch-none"
             onPointerDown={stickDown}
@@ -708,6 +782,75 @@ export default function App() {
             ⤒
           </button>
         </>
+      )}
+
+      {/* 💬 채팅 기록 (최근 60초, 5줄) */}
+      {inWorld && (() => {
+        void chatTick;
+        const recent = chats.filter((c) => Date.now() - c.at < 60_000).slice(-5);
+        return recent.length > 0 && !logOpen ? (
+          <div className="absolute left-2 top-24 w-64 max-w-[60%] space-y-0.5 pointer-events-none">
+            {recent.map((c) => (
+              <div key={c.id} className="rounded-md bg-slate-950/70 px-2 py-0.5 text-[11px] leading-snug break-all">
+                <b style={{ color: memberColor(c.m) }}>{c.m}</b> <span className="text-slate-100">{c.t}</span>
+              </div>
+            ))}
+          </div>
+        ) : null;
+      })()}
+      {inWorld && (
+        <div className={`absolute inset-x-0 bottom-0 z-50 flex gap-1.5 p-2 bg-slate-950/90 border-t border-slate-600 transition-transform ${chatOpen ? '' : 'translate-y-[200%] pointer-events-none'}`}>
+          <input
+            ref={chatInput}
+            value={chatText}
+            maxLength={120}
+            onChange={(e) => setChatText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); sendChat(); chatInput.current?.blur(); setChatOpen(false); }
+              if (e.key === 'Escape') { chatInput.current?.blur(); setChatOpen(false); }
+            }}
+            placeholder="메시지 입력 (Enter 보내기 · Esc 닫기)"
+            className="flex-1 min-w-0 rounded-lg bg-slate-800 border border-slate-600 px-3 py-2 text-sm text-white outline-none focus:border-emerald-400 select-text"
+          />
+          <button type="button" onClick={() => { sendChat(); setChatOpen(false); }} className="rounded-lg bg-emerald-600 px-3 text-sm font-black text-white cursor-pointer">보내기</button>
+          <button type="button" onClick={() => { chatInput.current?.blur(); setChatOpen(false); }} className="rounded-lg bg-slate-700 px-2 text-sm text-slate-300 cursor-pointer">✕</button>
+        </div>
+      )}
+      {goOpen && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3" onPointerDown={(e) => e.target === e.currentTarget && setGoOpen(false)}>
+          <div className="w-full max-w-md max-h-[85%] flex flex-col rounded-2xl bg-slate-900 border-2 border-violet-400/60">
+            <div className="flex items-center gap-2 px-4 py-3 border-b border-slate-700">
+              <div className="font-black text-violet-300">🚀 빠른 이동</div>
+              <button type="button" onClick={() => setGoOpen(false)} className="ml-auto text-slate-400 cursor-pointer px-1">✕</button>
+            </div>
+            <div className="overflow-y-auto p-3 space-y-3">
+              <div>
+                <div className="text-[11px] font-black text-slate-400 mb-1">🏠 멤버들의 집</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {plotsRef.current.filter((p) => p.member && p.member !== '운영자').map((p) => (
+                    <button key={p.n} type="button" onClick={() => teleport(p.spawn, `${p.member}의 집`)} className="rounded-lg bg-slate-800 hover:bg-slate-700 border-2 px-1.5 py-1.5 text-[11px] font-black cursor-pointer truncate" style={{ borderColor: memberColor(p.member!), color: memberColor(p.member!) }}>
+                      #{p.n} {p.member}{p.member === member ? ' ⭐' : ''}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <div className="text-[11px] font-black text-slate-400 mb-1">🏙️ 마을 건물</div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    ...landmarksRef.current.map((l) => ({ k: l.key, label: `${l.icon} ${l.name}`, sp: l.spawn })),
+                    { k: 'plaza', label: '🎄 광장', sp: { x: 64, z: 93, yaw: 180 } },
+                    ...plotsRef.current.filter((p) => p.member === '운영자').map((p) => ({ k: 'admin', label: '👑 운영자 집', sp: p.spawn })),
+                  ].map((t) => (
+                    <button key={t.k} type="button" onClick={() => teleport(t.sp, t.label.replace(/^\S+ /, ''))} className="rounded-lg bg-slate-800 hover:bg-slate-700 border-2 border-violet-500/60 px-1.5 py-1.5 text-[11px] font-black text-violet-100 cursor-pointer">
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
       )}
 
       {toast && (
@@ -755,7 +898,7 @@ export default function App() {
               <div className="text-[11px] text-slate-400">{shop.sol !== null ? `신청 가능 ${shop.sol} SOL` : member ? '…' : '멤버로 들어와야 살 수 있어요'}</div>
               <button type="button" onClick={() => setShopOpen(false)} className="ml-auto text-slate-400 cursor-pointer px-1">✕</button>
             </div>
-            <div className="px-4 pt-2 text-[10px] text-slate-500">🏠 집은 사서 '짓기'를 누르면 내 집 터 가운데에 한 번에 지어져요(집 자리는 비어 있어야 해요). 특별 블록은 64개 묶음 · 놓을 때 보관함에서 1개씩 · 내가 놓은 걸 내가 부수면 1개 돌려받아요. 이번 시즌 신청 가능 SOL 에서 빠져요.</div>
+            <div className="px-4 pt-2 text-[10px] text-slate-500">🏠 집은 사서 '짓기'를 누르면 내 집 터 가운데에 한 번에 지어져요(집 자리는 비어 있어야 해요). 화면을 멀리 축소한 뒤 집을 꾹/우클릭하면 통째로 회수돼 다시 지을 수 있어요. 특별 블록은 64개 묶음 · 놓을 때 보관함에서 1개씩 · 내가 놓은 걸 내가 부수면 1개 돌려받아요. 이번 시즌 신청 가능 SOL 에서 빠져요.</div>
             <div className="overflow-y-auto p-3 grid grid-cols-2 sm:grid-cols-3 gap-2">
               {shop.items.map((it) => {
                 const b = it.block ? BLOCKS.find((x) => x.id === it.block) : null;

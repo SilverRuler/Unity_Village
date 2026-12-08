@@ -16,7 +16,8 @@ public partial class CraneGame
     // ---- 월드 상수 ----
     const int VW = 128, VH = 32, VCS = 16, VCN = VW / VCS;  // 8×8 청크 (12-08 v3: 96→128)
     const int V_GROUND = 4;                                   // 지면 높이 (Y0 돌 · Y1~2 흙 · Y3 잔디)
-    const float V_REACH = 6.5f;                               // 아바타에서 편집 가능 거리
+    const float V_REACH = 6.5f;
+    const float V_FAR = 11f;                                  // 카메라가 이만큼 멀면 '집 통째 회수' 모드                               // 아바타에서 편집 가능 거리
     const float V_HALF = 0.3f, V_HEIGHT = 1.7f, V_GRAV = 22f, V_JUMP = 7.6f, V_SPEED = 4.3f;
     static readonly Vector3 V_O = new Vector3(0f, 0f, 400f);  // 월드 원점 (농구 200 과 겹치지 않게)
 
@@ -481,6 +482,18 @@ public partial class CraneGame
         bool hit = VRaycast(ray.origin - V_O, ray.direction, 60f, out var cell, out var normal);
         if (!hit) { if (vlHL) vlHL.gameObject.SetActive(false); if (click) Emit("village_miss", new JObject { ["reason"] = "블록을 눌러 주세요" }); return; }
         var target = vlBreak ? cell : cell + normal;
+        // 🏠 멀리서(카메라 거리 11 이상) 부수기 = 집 통째 회수 요청 → 웹이 서버에 확인 (블록은 여기서 지우지 않음)
+        if (vlBreak && camDistGoal >= V_FAR)
+        {
+            if (vlHL)
+            {
+                vlHL.gameObject.SetActive(true);
+                vlHL.localPosition = new Vector3(cell.x + 0.5f, cell.y + 0.5f, cell.z + 0.5f);
+                var hr = vlHL.GetComponent<Renderer>(); hr.sharedMaterial = vlMatHlBreak; hr.enabled = true;
+            }
+            if (click) Emit("village_pick", new JObject { ["x"] = cell.x, ["y"] = cell.y, ["z"] = cell.z });
+            return;
+        }
         var center = new Vector3(target.x + 0.5f, target.y + 0.5f, target.z + 0.5f);
         bool ok = (center - (vlPos + new Vector3(0, 0.9f, 0))).magnitude <= V_REACH && target.y >= 0 && target.y < VH
                   && target.x >= 0 && target.z >= 0 && target.x < VW && target.z < VW;
@@ -544,6 +557,39 @@ public partial class CraneGame
         camYawGoal += dYaw;
         camPitchGoal = Mathf.Clamp(camPitchGoal + dPitch, 5f, 80f);
         if (zoom > 0f) camDistGoal = Mathf.Clamp(camDistGoal * zoom, 3f, 16f);
+    }
+
+    // ---- 🚀 빠른 이동 {x, z, yaw} ----
+    public void JsTeleport(string json)
+    {
+        if (!vlMode || !vlMe) return;
+        JObject o; try { o = JObject.Parse(json); } catch { return; }
+        float x = Mathf.Clamp((float)(o["x"] ?? vlPos.x), 0.5f, VW - 0.5f), z = Mathf.Clamp((float)(o["z"] ?? vlPos.z), 0.5f, VW - 0.5f);
+        vlPos = new Vector3(x, VillageTopY((int)x, (int)z), z);
+        vlVel = Vector3.zero; vlGround = false;
+        vlMe.localPosition = vlPos;
+        if (o["yaw"] != null) { vlMe.localRotation = Quaternion.Euler(0, (float)o["yaw"], 0); camYawGoal = (float)o["yaw"]; camYaw = camYawGoal; }
+        camTarget = camTargetGoal = V_O + vlPos + new Vector3(0, 1.5f, 0);
+        vlLastSent = new Vector3(-99, 0, 0);
+    }
+
+    // ---- 💬 머리 위 말풍선 {member('' = 나), img} — 5초 ----
+    public void JsVillageBubble(string json)
+    {
+        if (!vlMode) return;
+        JObject o; try { o = JObject.Parse(json); } catch { return; }
+        string m = (string)o["member"] ?? "";
+        Transform host = string.IsNullOrEmpty(m) ? vlMe : (vlPlayers.TryGetValue(m, out var pl) ? pl.root : null);
+        if (!host) return;
+        var old = host.Find("Chat Bubble"); if (old) { vlTags.Remove(old); Destroy(old.gameObject); }
+        var t = V(host, MeshGen.PlaneDouble(2.0f, 0.62f), UnlitMat("#ffffff", (string)o["img"]), new Vector3(0, 3.05f, 0), name: "Chat Bubble").transform;
+        vlTags.Add(t);
+        StartCoroutine(BubbleEnd(t, 5f));
+    }
+    System.Collections.IEnumerator BubbleEnd(Transform t, float s)
+    {
+        yield return new WaitForSeconds(s);
+        if (t) { vlTags.Remove(t); Destroy(t.gameObject); }
     }
 
     // ---- 편집 권한 (서버와 같은 규칙을 미리 검사 → 거절될 편집은 아예 하지 않음) ----

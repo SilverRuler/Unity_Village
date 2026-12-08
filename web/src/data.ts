@@ -80,3 +80,31 @@ export const signImg = (n: number, owner: string | null) =>
     while (g.measureText(t).width > 330 && s > 18) g.font = `900 ${(s -= 2)}px ${FONT}`;
     g.fillText(t, 180, 54);
   });
+/** 공용 건물 팻말 */
+export const landmarkSign = (icon: string, name: string) =>
+  canvasUrl(`lm|${name}`, 360, 104, (g) => {
+    g.fillStyle = '#1e293b'; g.fillRect(0, 0, 360, 104);
+    g.strokeStyle = '#facc15'; g.lineWidth = 8; g.strokeRect(4, 4, 352, 96);
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fef9c3';
+    g.font = `900 44px ${FONT}`;
+    g.fillText(`${icon} ${name}`, 180, 54);
+  });
+/** 💬 머리 위 말풍선 (최대 2줄) */
+export function bubbleImg(text: string): Promise<string> {
+  const c = document.createElement('canvas');
+  c.width = 400; c.height = 124;
+  const g = c.getContext('2d')!;
+  g.fillStyle = 'rgba(255,255,255,0.96)';
+  g.beginPath(); g.roundRect(4, 4, 392, 100, 22); g.fill();
+  g.beginPath(); g.moveTo(180, 102); g.lineTo(200, 122); g.lineTo(220, 102); g.fill();
+  g.fillStyle = '#0f172a'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  let size = 30; g.font = `800 ${size}px ${FONT}`;
+  const lines: string[] = [];
+  let cur = '';
+  for (const ch of text) { if (g.measureText(cur + ch).width > 360) { lines.push(cur); cur = ch; if (lines.length === 2) break; } else cur += ch; }
+  if (lines.length < 2 && cur) lines.push(cur);
+  if (lines.length === 2 && text.length > lines.join('').length) lines[1] = lines[1].slice(0, -1) + '…';
+  if (lines.length === 1) { while (g.measureText(lines[0]).width > 360 && size > 18) g.font = `800 ${(size -= 2)}px ${FONT}`; g.fillText(lines[0], 200, 54); }
+  else { g.fillText(lines[0], 200, 36); g.fillText(lines[1], 200, 74); }
+  return new Promise((res) => c.toBlob((b) => res(b ? URL.createObjectURL(b) : ''), 'image/png'));
+}
