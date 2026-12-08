@@ -27,17 +27,11 @@ type World = { seq: number; chunks: Record<string, string>; plots: Plot[]; plaza
 type ShopItem = { item: string; block?: number; house?: string; name: string; qty: number; sol: number; desc?: string };
 type LogRow = { member: string; kind: 'place' | 'break' | 'house'; owner: string; count: number; at: number; area: string; house?: string };
 
-function adminCreds(): { adminId: string; adminPw: string } | null {
-  try {
-    const v = JSON.parse(sessionStorage.getItem('aial_village_admin') || 'null');
-    return v?.adminId ? v : null;
-  } catch {
-    return null;
-  }
-}
-const adminHeaders = (): Record<string, string> => {
-  const a = adminCreds();
-  return a ? { 'x-admin-id': a.adminId, 'x-admin-pw': a.adminPw } : {};
+// 관리자 세션은 서버가 준 HttpOnly 쿠키로만 (비밀번호·토큰을 브라우저 저장소에 두지 않음)
+try { sessionStorage.removeItem('aial_village_admin'); } catch { /* 옛 방식 흔적 지우기 */ }
+const adminApi = async (action: string, extra: object = {}) => {
+  const r = await fetch('/api/village/admin', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ...extra }) });
+  return r.json().catch(() => null);
 };
 
 const ago = (t: number) => {
@@ -64,7 +58,10 @@ export default function App() {
   const [logOpen, setLogOpen] = useState(false);
   const [logFilter, setLogFilter] = useState<'all' | 'break' | 'mine'>('all');
   const [logRows, setLogRows] = useState<LogRow[]>([]);
-  const [isAdmin, setIsAdmin] = useState(() => !!adminCreds());
+  const [isAdmin, setIsAdmin] = useState(false);
+  const isAdminRef = useRef(false);
+  useEffect(() => { isAdminRef.current = isAdmin; }, [isAdmin]);
+  useEffect(() => { adminApi('me').then((d) => { if (d?.admin) { setIsAdmin(true); isAdminRef.current = true; } }); }, []);
   const [inv, setInv] = useState<Record<string, number>>({});
   const [extra, setExtra] = useState(0);
   const [shopOpen, setShopOpen] = useState(false);
@@ -72,6 +69,7 @@ export default function App() {
   const [buying, setBuying] = useState('');
   const [pickOpen, setPickOpen] = useState(false);
   const [goOpen, setGoOpen] = useState(false);
+  const [loginOpen, setLoginOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const othersRef = useRef<{ member: string; x: number; z: number }[]>([]);
@@ -156,7 +154,7 @@ export default function App() {
     } catch { /* */ }
   }, [send]);
   const pushSigns = useCallback(async (plots: Plot[]) => {
-    send('JsVillageRules', JSON.stringify({ admin: !!adminCreds(), me: memberRef.current, plaza: plazaRef.current, plots }));
+    send('JsVillageRules', JSON.stringify({ admin: isAdminRef.current, me: memberRef.current, plaza: plazaRef.current, plots }));
     const arr = [
       ...(await Promise.all(plots.map(async (p) => ({ ...p.sign, img: await signImg(p.no ?? p.n, p.member) })))),
       ...(await Promise.all(landmarksRef.current.map(async (l) => ({ ...l.sign, img: await landmarkSign(l.icon, l.name) })))),
@@ -166,7 +164,7 @@ export default function App() {
 
   const enterWorld = useCallback(async (who: string) => {
     setErr('');
-    const r = await fetch(`/api/village/world?member=${encodeURIComponent(who)}&cid=${CID}&_t=${Date.now()}`, { cache: 'no-store', headers: adminHeaders() });
+    const r = await fetch(`/api/village/world?member=${encodeURIComponent(who)}&cid=${CID}&_t=${Date.now()}`, { cache: 'no-store' });
     const d = (await r.json().catch(() => null)) as (World & { success: boolean; message?: string }) | null;
     if (!d?.success) throw new Error(d?.message || '마을 정보를 받지 못했어요');
     await unityReady.current;
@@ -177,6 +175,8 @@ export default function App() {
     if (d.plaza) plazaRef.current = d.plaza;
     boardRect.current = d.board || null;
     cnt.current.admin = !!d.admin;
+    isAdminRef.current = !!d.admin;
+    setIsAdmin(!!d.admin);
     syncCounts(d.left, d.extra, d.inv);
     setLimit(d.limit);
     setMyPlot(d.myPlot);
@@ -208,12 +208,11 @@ export default function App() {
   const flushEdits = useCallback(async () => {
     const ops = pendingOps.current.splice(0);
     if (!ops.length) return;
-    const a = adminCreds();
     try {
       const r = await fetch('/api/village/edit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ member: memberRef.current, cid: CID, ops: ops.map(({ x, y, z, b }) => ({ x, y, z, b })), ...(a || {}) }),
+        body: JSON.stringify({ member: memberRef.current, cid: CID, ops: ops.map(({ x, y, z, b }) => ({ x, y, z, b })) }),
       });
       const d = await r.json().catch(() => null);
       if (!d?.success) {
@@ -260,8 +259,7 @@ export default function App() {
       if (!h) { say('멀리서는 산 집만 통째로 회수할 수 있어요 · 가까이 가면 블록을 하나씩 부술 수 있어요'); return; }
       if (!h.mine && !cnt.current.admin) { say(`${h.member}님의 ${h.name}이에요`); return; }
       if (!confirm(`🏠 ${h.name}을(를) 통째로 회수할까요?\n보관함에 1채가 돌아와서 언제든 다시 지을 수 있어요.`)) return;
-      const a = adminCreds();
-      const r = await fetch('/api/village/house', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'remove', member: memberRef.current, cid: CID, ...c, ...(cnt.current.admin && a ? a : {}) }) });
+      const r = await fetch('/api/village/house', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'remove', member: memberRef.current, cid: CID, ...c }) });
       const d = await r.json().catch(() => null);
       if (!d?.success) { say(d?.message || '회수하지 못했어요'); return; }
       if (d.inv) syncCounts(cnt.current.left, d.extra, d.inv);
@@ -415,8 +413,7 @@ export default function App() {
     if (!confirm(`🏠 ${it.name}을(를) 내 집 터 가운데에 지을까요?\n(집 자리에 블록이 있으면 먼저 비워 주세요)`)) return;
     setBuying(it.item);
     try {
-      const a = adminCreds();
-      const r = await fetch('/api/village/house', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ member, cid: CID, house: it.house, ...(a && !member ? {} : {}) }) });
+      const r = await fetch('/api/village/house', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ member, cid: CID, house: it.house }) });
       const d = await r.json().catch(() => null);
       if (!d?.success) { say(d?.message || '짓지 못했어요'); return; }
       if (d.inv) syncCounts(cnt.current.left, d.extra, d.inv);
@@ -572,7 +569,7 @@ export default function App() {
     const id = setInterval(() => { if (document.pointerLockElement) send('JsPoint', '0.5|0.5|0'); }, 100);
     return () => { document.removeEventListener('pointerlockchange', ch); clearInterval(id); };
   }, [send]);
-  useEffect(() => { if (mapOpen || goOpen || chatOpen || shopOpen || pickOpen || boardOpen || adminOpen) document.exitPointerLock?.(); }, [mapOpen, goOpen, chatOpen, shopOpen, pickOpen, boardOpen, adminOpen]);
+  useEffect(() => { if (mapOpen || goOpen || chatOpen || shopOpen || pickOpen || boardOpen || adminOpen || loginOpen) document.exitPointerLock?.(); }, [mapOpen, goOpen, chatOpen, shopOpen, pickOpen, boardOpen, adminOpen, loginOpen]);
   const onWheel = (e: React.WheelEvent) => send('JsCam', `0|0|${e.deltaY > 0 ? 1.1 : 0.9}`);
 
   // 터치 스틱
@@ -673,28 +670,29 @@ export default function App() {
       setPicking(true);
     }
   };
-  const adminApi = async (action: string, creds = adminCreds()) => {
-    const r = await fetch('/api/village/admin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ...(creds || {}) }) });
-    return r.json().catch(() => null);
+  const [loginId, setLoginId] = useState('');
+  const [loginPw, setLoginPw] = useState('');
+  const [loginErr, setLoginErr] = useState('');
+  const [loginBusy, setLoginBusy] = useState(false);
+  const adminLogin = () => { setLoginId(''); setLoginPw(''); setLoginErr(''); setLoginOpen(true); };
+  const submitLogin = async () => {
+    if (!loginId || !loginPw || loginBusy) return;
+    setLoginBusy(true); setLoginErr('');
+    try {
+      const d = await adminApi('login', { id: loginId, pw: loginPw });
+      if (!d?.success) { setLoginErr(d?.message || '로그인하지 못했어요'); return; }
+      setLoginPw(''); setLoginOpen(false);
+      setIsAdmin(true); isAdminRef.current = true; cnt.current.admin = true;
+      if (inWorld) { await enterWorld(memberRef.current); say('🔐 관리자로 로그인했어요'); }
+    } catch { setLoginErr('연결이 불안정해요'); } finally { setLoginBusy(false); setLoginPw(''); }
   };
-  const adminLogin = async () => {
-    const id = prompt('관리자 아이디');
-    if (!id) return;
-    const pw = prompt('관리자 비밀번호') || '';
-    const d = await adminApi('check', { adminId: id, adminPw: pw });
-    if (!d?.success) { alert(d?.message || '로그인하지 못했어요'); return; }
-    sessionStorage.setItem('aial_village_admin', JSON.stringify({ adminId: id, adminPw: pw }));
-    setIsAdmin(true);
-    cnt.current.admin = true;
-    if (inWorld) { pushSigns(plotsRef.current); say('🔐 관리자로 로그인했어요'); }
-  };
-  const adminLogout = () => {
+  const adminLogout = async () => {
     if (!confirm('관리자 로그아웃할까요?')) return;
-    sessionStorage.removeItem('aial_village_admin');
-    setIsAdmin(false);
+    await adminApi('logout');
+    setIsAdmin(false); isAdminRef.current = false;
     setAdminOpen(false);
     cnt.current.admin = false;
-    if (inWorld) pushSigns(plotsRef.current);
+    if (inWorld) await enterWorld(memberRef.current);
   };
   const [adminStat, setAdminStat] = useState<{ damaged: number; pending: number } | null>(null);
   const [adminBusy, setAdminBusy] = useState(false);
@@ -702,14 +700,15 @@ export default function App() {
     setAdminOpen(true); setAdminStat(null);
     const d = await adminApi('status');
     if (d?.success) setAdminStat({ damaged: d.damaged, pending: d.pending });
-    else say(d?.message || '관리자 정보를 받지 못했어요');
+    else { say(d?.message || '관리자 정보를 받지 못했어요'); if (r401(d)) { setIsAdmin(false); isAdminRef.current = false; setAdminOpen(false); } }
   };
+  const r401 = (d: any) => d?.message === '관리자 로그인이 필요해요.';
   const restoreBase = async () => {
     if (!confirm('부서진 기본 지형(도로·장식·건물·땅)을 모두 원래대로 복구할까요?\n멤버 집 터 안은 건드리지 않아요.')) return;
     setAdminBusy(true);
     const d = await adminApi('restoreBase');
     setAdminBusy(false);
-    if (!d?.success) { say(d?.message || '복구하지 못했어요'); return; }
+    if (!d?.success) { say(d?.message || '복구하지 못했어요'); if (r401(d)) { setIsAdmin(false); isAdminRef.current = false; setAdminOpen(false); } return; }
     setToast({ t: `✅ ${d.message}`, k: Date.now() });
     const s2 = await adminApi('status');
     if (s2?.success) setAdminStat({ damaged: s2.damaged, pending: s2.pending });
@@ -900,6 +899,25 @@ export default function App() {
           />
           <button type="button" onClick={() => { sendChat(); setChatOpen(false); }} className="rounded-lg bg-emerald-600 px-3 text-sm font-black text-white cursor-pointer">보내기</button>
           <button type="button" onClick={() => { chatInput.current?.blur(); setChatOpen(false); }} className="rounded-lg bg-slate-700 px-2 text-sm text-slate-300 cursor-pointer">✕</button>
+        </div>
+      )}
+      {loginOpen && (
+        <div className="absolute inset-0 z-[60] flex items-center justify-center bg-slate-950/75 p-3" onPointerDown={(e) => e.target === e.currentTarget && setLoginOpen(false)}>
+          <form
+            className="w-full max-w-xs rounded-2xl bg-slate-900 border-2 border-rose-400/60 p-4 space-y-2.5"
+            autoComplete="off"
+            onSubmit={(e) => { e.preventDefault(); submitLogin(); }}
+          >
+            <div className="flex items-center">
+              <div className="font-black text-rose-300">🔐 관리자 로그인</div>
+              <button type="button" onClick={() => setLoginOpen(false)} className="ml-auto text-slate-400 cursor-pointer px-1">✕</button>
+            </div>
+            <input value={loginId} onChange={(e) => setLoginId(e.target.value)} placeholder="아이디" autoFocus autoComplete="off" className="w-full rounded-lg bg-slate-800 border border-slate-600 px-3 py-2 text-sm text-white outline-none focus:border-rose-400 select-text" />
+            <input value={loginPw} onChange={(e) => setLoginPw(e.target.value)} placeholder="비밀번호" type="password" autoComplete="new-password" className="w-full rounded-lg bg-slate-800 border border-slate-600 px-3 py-2 text-sm text-white outline-none focus:border-rose-400 select-text" />
+            {loginErr && <div className="text-[11px] text-rose-300 font-bold">{loginErr}</div>}
+            <button type="submit" disabled={loginBusy || !loginId || !loginPw} className="w-full rounded-lg bg-rose-600 py-2 text-sm font-black text-white cursor-pointer disabled:opacity-40">{loginBusy ? '확인 중…' : '로그인'}</button>
+            <div className="text-[10px] text-slate-500">서버에서 확인한 뒤 로그인돼요 · 비밀번호는 이 기기에 저장되지 않아요</div>
+          </form>
         </div>
       )}
       {adminOpen && (
