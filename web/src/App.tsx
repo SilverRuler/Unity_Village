@@ -72,6 +72,7 @@ export default function App() {
   const [buying, setBuying] = useState('');
   const [pickOpen, setPickOpen] = useState(false);
   const [goOpen, setGoOpen] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
   const othersRef = useRef<{ member: string; x: number; z: number }[]>([]);
   const [locked, setLocked] = useState(false);
@@ -571,7 +572,7 @@ export default function App() {
     const id = setInterval(() => { if (document.pointerLockElement) send('JsPoint', '0.5|0.5|0'); }, 100);
     return () => { document.removeEventListener('pointerlockchange', ch); clearInterval(id); };
   }, [send]);
-  useEffect(() => { if (mapOpen || goOpen || chatOpen || shopOpen || pickOpen || boardOpen) document.exitPointerLock?.(); }, [mapOpen, goOpen, chatOpen, shopOpen, pickOpen, boardOpen]);
+  useEffect(() => { if (mapOpen || goOpen || chatOpen || shopOpen || pickOpen || boardOpen || adminOpen) document.exitPointerLock?.(); }, [mapOpen, goOpen, chatOpen, shopOpen, pickOpen, boardOpen, adminOpen]);
   const onWheel = (e: React.WheelEvent) => send('JsCam', `0|0|${e.deltaY > 0 ? 1.1 : 0.9}`);
 
   // 터치 스틱
@@ -672,12 +673,46 @@ export default function App() {
       setPicking(true);
     }
   };
-  const adminLogin = () => {
+  const adminApi = async (action: string, creds = adminCreds()) => {
+    const r = await fetch('/api/village/admin', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, ...(creds || {}) }) });
+    return r.json().catch(() => null);
+  };
+  const adminLogin = async () => {
     const id = prompt('관리자 아이디');
     if (!id) return;
     const pw = prompt('관리자 비밀번호') || '';
+    const d = await adminApi('check', { adminId: id, adminPw: pw });
+    if (!d?.success) { alert(d?.message || '로그인하지 못했어요'); return; }
     sessionStorage.setItem('aial_village_admin', JSON.stringify({ adminId: id, adminPw: pw }));
     setIsAdmin(true);
+    cnt.current.admin = true;
+    if (inWorld) { pushSigns(plotsRef.current); say('🔐 관리자로 로그인했어요'); }
+  };
+  const adminLogout = () => {
+    if (!confirm('관리자 로그아웃할까요?')) return;
+    sessionStorage.removeItem('aial_village_admin');
+    setIsAdmin(false);
+    setAdminOpen(false);
+    cnt.current.admin = false;
+    if (inWorld) pushSigns(plotsRef.current);
+  };
+  const [adminStat, setAdminStat] = useState<{ damaged: number; pending: number } | null>(null);
+  const [adminBusy, setAdminBusy] = useState(false);
+  const openAdmin = async () => {
+    setAdminOpen(true); setAdminStat(null);
+    const d = await adminApi('status');
+    if (d?.success) setAdminStat({ damaged: d.damaged, pending: d.pending });
+    else say(d?.message || '관리자 정보를 받지 못했어요');
+  };
+  const restoreBase = async () => {
+    if (!confirm('부서진 기본 지형(도로·장식·건물·땅)을 모두 원래대로 복구할까요?\n멤버 집 터 안은 건드리지 않아요.')) return;
+    setAdminBusy(true);
+    const d = await adminApi('restoreBase');
+    setAdminBusy(false);
+    if (!d?.success) { say(d?.message || '복구하지 못했어요'); return; }
+    setToast({ t: `✅ ${d.message}`, k: Date.now() });
+    const s2 = await adminApi('status');
+    if (s2?.success) setAdminStat({ damaged: s2.damaged, pending: s2.pending });
   };
 
   const myPlotInfo = myPlot ? plotsRef.current.find((p) => p.n === myPlot) : null;
@@ -715,6 +750,8 @@ export default function App() {
         <div className="absolute left-2 top-2 flex flex-col gap-1 items-start">
           <a href="https://win.silverruler.cloud" className="rounded-lg bg-slate-900/90 border border-slate-600 px-2 py-1 text-[11px] font-bold text-slate-300">← 식사배틀</a>
           <button type="button" onClick={() => setLogOpen((v) => !v)} className="rounded-lg bg-slate-900/90 border border-slate-600 px-2 py-1 text-[11px] font-bold text-slate-300 cursor-pointer">📜 기록</button>
+          <button type="button" onClick={isAdmin ? adminLogout : adminLogin} className={`rounded-lg border px-2 py-1 text-[11px] font-bold cursor-pointer ${isAdmin ? 'bg-rose-900/90 border-rose-500 text-rose-100' : 'bg-slate-900/90 border-slate-600 text-slate-300'}`}>{isAdmin ? '🔓 관리자 ✓' : '🔐 관리자'}</button>
+          {isAdmin && <button type="button" onClick={openAdmin} className="rounded-lg bg-rose-600 border border-rose-300 px-2 py-1 text-[11px] font-black text-white cursor-pointer">🛠️ 관리자 기능</button>}
         </div>
       )}
       {inWorld && (
@@ -863,6 +900,31 @@ export default function App() {
           />
           <button type="button" onClick={() => { sendChat(); setChatOpen(false); }} className="rounded-lg bg-emerald-600 px-3 text-sm font-black text-white cursor-pointer">보내기</button>
           <button type="button" onClick={() => { chatInput.current?.blur(); setChatOpen(false); }} className="rounded-lg bg-slate-700 px-2 text-sm text-slate-300 cursor-pointer">✕</button>
+        </div>
+      )}
+      {adminOpen && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3" onPointerDown={(e) => e.target === e.currentTarget && setAdminOpen(false)}>
+          <div className="w-full max-w-sm rounded-2xl bg-slate-900 border-2 border-rose-400/60">
+            <div className="flex items-center gap-2 px-4 py-3 border-b border-slate-700">
+              <div className="font-black text-rose-300">🛠️ 관리자 기능</div>
+              <button type="button" onClick={() => setAdminOpen(false)} className="ml-auto text-slate-400 cursor-pointer px-1">✕</button>
+            </div>
+            <div className="p-3 space-y-2">
+              <div className="rounded-xl bg-slate-800 border border-slate-700 p-3">
+                <div className="font-black text-sm text-white">🏗️ 기본 지형 복구</div>
+                <div className="text-[11px] text-slate-400 mt-1 leading-snug">
+                  도로·가로등·나무·학교·편의점·당구장·광장·땅 중 부서진 칸을 모두 원래대로 되돌려요. 멤버 집 터 안은 건드리지 않아요.
+                  <br />관리자가 부순 지형은 자동 복구되지 않으니 여기서 복구하세요.
+                </div>
+                <div className="text-[11px] mt-2 text-amber-300 font-bold">
+                  {adminStat ? `지금 부서진 칸 ${adminStat.damaged}개 · 1시간 자동 복구 대기 ${adminStat.pending}개` : '확인 중…'}
+                </div>
+                <button type="button" disabled={adminBusy || !adminStat} onClick={restoreBase} className="mt-2 w-full rounded-lg bg-rose-600 py-2 text-sm font-black text-white cursor-pointer disabled:opacity-40">
+                  {adminBusy ? '복구 중…' : '기본 지형 복구'}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
       {boardOpen && (
