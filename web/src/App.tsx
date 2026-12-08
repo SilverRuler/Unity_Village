@@ -69,6 +69,9 @@ export default function App() {
   const [buying, setBuying] = useState('');
   const [pickOpen, setPickOpen] = useState(false);
   const [goOpen, setGoOpen] = useState(false);
+  // 🎵 BGM: 두 곡을 랜덤으로 끝없이 (ON/OFF 는 기기에 기억)
+  const [bgmOn, setBgmOn] = useState(() => localStorage.getItem('aial_village_bgm') !== 'off');
+  const bgmRef = useRef<HTMLAudioElement | null>(null);
   const [loginOpen, setLoginOpen] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [mapOpen, setMapOpen] = useState(false);
@@ -454,6 +457,30 @@ export default function App() {
     send('JsVillageMode', next);
   }, [send]);
 
+  // 🎵 BGM 재생
+  useEffect(() => {
+    if (!inWorld || !bgmOn) { bgmRef.current?.pause(); return; }
+    const SONGS = ['/bgm/login.mp3?v=1', '/bgm/koguryo.mp3?v=1'];
+    let a = bgmRef.current;
+    if (!a) {
+      a = new Audio();
+      a.volume = 0.35;
+      a.preload = 'auto';
+      a.addEventListener('ended', () => { a!.src = SONGS[Math.floor(Math.random() * SONGS.length)]; a!.play().catch(() => {}); });
+      a.src = SONGS[Math.floor(Math.random() * SONGS.length)];
+      bgmRef.current = a;
+    }
+    const tryPlay = () => { a!.play().catch(() => {}); };
+    tryPlay();
+    // 브라우저가 자동 재생을 막으면 첫 터치·클릭·키 입력 때 시작
+    const kick = () => { if (a!.paused) tryPlay(); };
+    window.addEventListener('pointerdown', kick);
+    window.addEventListener('keydown', kick);
+    return () => { window.removeEventListener('pointerdown', kick); window.removeEventListener('keydown', kick); };
+  }, [inWorld, bgmOn]);
+  useEffect(() => () => { bgmRef.current?.pause(); }, []);
+  const toggleBgm = () => setBgmOn((v) => { const n = !v; localStorage.setItem('aial_village_bgm', n ? 'on' : 'off'); return n; });
+
   // 키보드
   useEffect(() => {
     if (!inWorld) return;
@@ -759,6 +786,7 @@ export default function App() {
             <div className="font-black text-emerald-300">접속 {online.length + 1}명</div>
             <div className="truncate">{[member || '나', ...online].join(' · ')}</div>
           </div>
+          <button type="button" onClick={toggleBgm} className={`rounded-lg border px-2 py-1 text-[11px] font-black cursor-pointer ${bgmOn ? 'bg-amber-500 border-amber-200 text-slate-900' : 'bg-slate-800 border-slate-500 text-slate-400'}`}>{bgmOn ? '🎵 BGM ON' : '🔇 BGM OFF'}</button>
           <button type="button" onClick={() => setMapOpen(true)} className="rounded-lg bg-sky-600 border border-sky-300 px-2 py-1 text-[11px] font-black text-white cursor-pointer">🗺️ 전체 맵</button>
           <button type="button" onClick={() => setGoOpen(true)} className="rounded-lg bg-violet-600 border border-violet-300 px-2 py-1 text-[11px] font-black text-white cursor-pointer">🚀 빠른 이동</button>
           {!IS_TOUCH && <button type="button" onClick={openChat} className="rounded-lg bg-slate-800 border border-slate-500 px-2 py-1 text-[11px] font-bold text-slate-200 cursor-pointer">💬 채팅 (Enter)</button>}
