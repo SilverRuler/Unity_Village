@@ -36,6 +36,10 @@ public partial class CraneGame : MonoBehaviour
     {
         Application.targetFrameRate = 60;
         embedded = AialIsEmbedded() == 1;
+#if UNITY_WEBGL && !UNITY_EDITOR
+        // 키 입력은 웹(React)이 JsMove 등으로 넘겨줌 → Unity가 키보드를 가로채면 채팅창에 영어가 안 써짐
+        WebGLInput.captureAllKeyboardInput = false;
+#endif
         matBase = Resources.Load<Material>("Materials/Base");
         matGlass = Resources.Load<Material>("Materials/Glass");
         matNeon = Resources.Load<Material>("Materials/Neon");
