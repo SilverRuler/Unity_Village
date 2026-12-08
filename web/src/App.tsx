@@ -4,6 +4,7 @@
  *  Unity: /unity (aial-village-unity WebGL). 입력은 전부 React → SendMessage('Game', ...)
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import VillageMap from './VillageMap';
 import { BLOCKS, MEMBERS, bubbleImg, isPremium, landmarkSign, lookForUnity, memberColor, nameTag, signImg } from './data';
 import { loadUnity, type UnityInstance } from './unity';
 
@@ -70,6 +71,9 @@ export default function App() {
   const [buying, setBuying] = useState('');
   const [pickOpen, setPickOpen] = useState(false);
   const [goOpen, setGoOpen] = useState(false);
+  const [mapOpen, setMapOpen] = useState(false);
+  const othersRef = useRef<{ member: string; x: number; z: number }[]>([]);
+  const [locked, setLocked] = useState(false);
   const [chats, setChats] = useState<Chat[]>([]);
   const [chatOpen, setChatOpen] = useState(false);
   const [chatText, setChatText] = useState('');
@@ -327,6 +331,7 @@ export default function App() {
           })
         );
         send('JsVillagePlayers', JSON.stringify(list));
+        othersRef.current = list.map((p: any) => ({ member: p.member, x: p.x, z: p.z }));
         setOnline(list.map((p) => p.member));
         if (d.chats?.length) {
           const first = chatSince.current === 0;
@@ -440,7 +445,8 @@ export default function App() {
       if (/^Digit[0-9]$/.test(e.code)) { const k = Number(e.code.slice(5)); const id = hotRef.current[k === 0 ? 9 : k - 1]; if (id) select(id); return; }
       if (e.code === 'KeyQ') { toggleMode(); return; }
       if (e.code === 'KeyR') { send('JsCam', 'reset'); return; }
-      if (e.code === 'Enter') { e.preventDefault(); keys.clear(); pushMove(); openChat(); return; }
+      if (e.code === 'KeyM') { document.exitPointerLock?.(); setMapOpen((o) => !o); return; }
+      if (e.code === 'Enter') { e.preventDefault(); keys.clear(); pushMove(); document.exitPointerLock?.(); openChat(); return; }
       if (/^(Key[WASD]|Arrow\w+|Shift\w+)$/.test(e.code)) {
         if (e.code.startsWith('Arrow')) e.preventDefault();
         keys.add(e.code);
@@ -471,13 +477,21 @@ export default function App() {
     send('JsPoint', `${at}|1`);
     send('JsVillageMode', modeRef.current);
   };
+  const isLocked = () => !!document.pointerLockElement;
   const onDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
+    // 🖱️ PC: 마인크래프트식 — 첫 클릭은 마우스 잠금, 잠긴 뒤엔 화면 가운데(조준점)에 놓기/부수기
+    if (e.pointerType === 'mouse') {
+      if (!isLocked()) { try { (el.requestPointerLock() as unknown as Promise<void> | undefined)?.catch?.(() => {}); } catch { /* */ } return; }
+      if (e.button === 2) breakAt('0.5|0.5');
+      else if (e.button === 0) { send('JsPoint', '0.5|0.5|0'); send('JsPoint', '0.5|0.5|1'); }
+      return;
+    }
     el.setPointerCapture(e.pointerId);
     const p: { x: number; y: number; sx: number; sy: number; moved: boolean; btn: number; long?: boolean; timer?: ReturnType<typeof setTimeout> } = { x: e.clientX, y: e.clientY, sx: e.clientX, sy: e.clientY, moved: false, btn: e.button };
     ptrs.current.set(e.pointerId, p);
     // 📱 꾹 누르기(0.45초) = 그 블록 회수(부수기)
-    if (e.pointerType !== 'mouse') {
+    {
       const at = norm(e, el);
       send('JsPoint', `${at}|0`);
       p.timer = setTimeout(() => {
@@ -494,11 +508,12 @@ export default function App() {
     }
   };
   const onMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    const p = ptrs.current.get(e.pointerId);
-    if (!p) {
-      if (e.pointerType === 'mouse') send('JsPoint', `${norm(e, e.currentTarget)}|0`);
+    if (e.pointerType === 'mouse') {
+      if (isLocked()) send('JsCam', `${(e.movementX * 0.22).toFixed(2)}|${(e.movementY * 0.16).toFixed(2)}|0`);
       return;
     }
+    const p = ptrs.current.get(e.pointerId);
+    if (!p) return;
     const dx = e.clientX - p.x, dy = e.clientY - p.y;
     p.x = e.clientX; p.y = e.clientY;
     if (Math.hypot(p.x - p.sx, p.y - p.sy) > 8) { p.moved = true; if (p.timer) clearTimeout(p.timer); }
@@ -510,7 +525,6 @@ export default function App() {
       return;
     }
     if (p.moved) send('JsCam', `${(dx * 0.3).toFixed(2)}|${(dy * 0.2).toFixed(2)}|0`);
-    if (e.pointerType === 'mouse') send('JsPoint', `${norm(e, e.currentTarget)}|0`);
   };
   const onUp = (e: React.PointerEvent<HTMLDivElement>) => {
     const p = ptrs.current.get(e.pointerId);
@@ -524,6 +538,14 @@ export default function App() {
     send('JsPoint', `${at}|0`);
     send('JsPoint', `${at}|1`);
   };
+  useEffect(() => {
+    const ch = () => { const l = !!document.pointerLockElement; setLocked(l); if (l) send('JsPoint', '0.5|0.5|0'); };
+    document.addEventListener('pointerlockchange', ch);
+    // 잠긴 동안 WASD로 움직여도 조준 블록이 따라오게
+    const id = setInterval(() => { if (document.pointerLockElement) send('JsPoint', '0.5|0.5|0'); }, 100);
+    return () => { document.removeEventListener('pointerlockchange', ch); clearInterval(id); };
+  }, [send]);
+  useEffect(() => { if (mapOpen || goOpen || chatOpen || shopOpen || pickOpen) document.exitPointerLock?.(); }, [mapOpen, goOpen, chatOpen, shopOpen, pickOpen]);
   const onWheel = (e: React.WheelEvent) => send('JsCam', `0|0|${e.deltaY > 0 ? 1.1 : 0.9}`);
 
   // 터치 스틱
@@ -658,7 +680,7 @@ export default function App() {
             {left !== null && <span className="text-emerald-300"> · 오늘 남은 블록 {left}/{limit}{extra > 0 ? ` (+추가 ${extra})` : ''}</span>}
             {isAdmin && <span className="text-rose-300"> · 관리자</span>}
             <div className="text-[10px] text-slate-400 font-normal">
-              {IS_TOUCH ? '탭: 놓기 · 꾹: 블록 회수 (멀리 축소해서 꾹: 내 집 통째 회수) · 왼쪽 스틱: 이동 · 오른쪽 스틱: 시점 · 두 손가락: 확대' : 'WASD 이동 · Shift 달리기 · Space 점프 · 좌클릭 놓기 · 우클릭 부수기(멀리 축소하면 내 집 통째 회수) · 드래그 시점 · 휠 확대 · 1~0 블록 · Q 전환 · R 시점 초기화'}
+              {IS_TOUCH ? '탭: 놓기 · 꾹: 블록 회수 (멀리 축소해서 꾹: 내 집 통째 회수) · 왼쪽 스틱: 이동 · 오른쪽 스틱: 시점 · 두 손가락: 확대' : 'WASD 이동 · Shift 달리기 · Space 점프 · 좌클릭 놓기 · 우클릭 부수기(멀리 축소하면 내 집 통째 회수) · 클릭 후 마우스로 시점(Esc 풀기) · 휠 확대 · M 전체 맵 · 1~0 블록 · Q 전환 · R 시점 초기화'}
             </div>
           </div>
         </div>
@@ -675,6 +697,7 @@ export default function App() {
             <div className="font-black text-emerald-300">접속 {online.length + 1}명</div>
             <div className="truncate">{[member || '나', ...online].join(' · ')}</div>
           </div>
+          <button type="button" onClick={() => setMapOpen(true)} className="rounded-lg bg-sky-600 border border-sky-300 px-2 py-1 text-[11px] font-black text-white cursor-pointer">🗺️ 전체 맵</button>
           <button type="button" onClick={() => setGoOpen(true)} className="rounded-lg bg-violet-600 border border-violet-300 px-2 py-1 text-[11px] font-black text-white cursor-pointer">🚀 빠른 이동</button>
           {!IS_TOUCH && <button type="button" onClick={openChat} className="rounded-lg bg-slate-800 border border-slate-500 px-2 py-1 text-[11px] font-bold text-slate-200 cursor-pointer">💬 채팅 (Enter)</button>}
         </div>
@@ -815,6 +838,27 @@ export default function App() {
           <button type="button" onClick={() => { sendChat(); setChatOpen(false); }} className="rounded-lg bg-emerald-600 px-3 text-sm font-black text-white cursor-pointer">보내기</button>
           <button type="button" onClick={() => { chatInput.current?.blur(); setChatOpen(false); }} className="rounded-lg bg-slate-700 px-2 text-sm text-slate-300 cursor-pointer">✕</button>
         </div>
+      )}
+      {mapOpen && (
+        <VillageMap
+          onClose={() => setMapOpen(false)}
+          me={() => posRef.current}
+          others={() => othersRef.current}
+          plots={plotsRef.current}
+          landmarks={landmarksRef.current}
+        />
+      )}
+      {locked && (
+        <>
+          <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none">
+            <div className="absolute left-1/2 top-1/2 w-5 h-[2px] -translate-x-1/2 -translate-y-1/2 bg-white/90 shadow" />
+            <div className="absolute left-1/2 top-1/2 w-[2px] h-5 -translate-x-1/2 -translate-y-1/2 bg-white/90 shadow" />
+          </div>
+          <div className="absolute left-1/2 bottom-[5.5rem] -translate-x-1/2 rounded-lg bg-slate-950/70 px-2 py-0.5 text-[10px] text-slate-300 pointer-events-none">🖱️ 마우스 시점 · 좌클릭 놓기 · 우클릭 부수기 · Esc 마우스 풀기</div>
+        </>
+      )}
+      {inWorld && matchMedia('(pointer: fine)').matches && !locked && !mapOpen && !goOpen && !chatOpen && (
+        <div className="absolute left-1/2 top-[45%] -translate-x-1/2 rounded-lg bg-slate-950/60 px-3 py-1 text-[11px] font-bold text-slate-200 pointer-events-none">🖱️ 화면을 클릭하면 마우스로 시점을 돌려요</div>
       )}
       {goOpen && (
         <div className="absolute inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3" onPointerDown={(e) => e.target === e.currentTarget && setGoOpen(false)}>
