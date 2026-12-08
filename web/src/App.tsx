@@ -5,6 +5,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import VillageMap from './VillageMap';
+import ChalkBoard, { boardImage } from './ChalkBoard';
 import { BLOCKS, MEMBERS, bubbleImg, isPremium, landmarkSign, lookForUnity, memberColor, nameTag, signImg } from './data';
 import { loadUnity, type UnityInstance } from './unity';
 
@@ -21,8 +22,8 @@ const IS_TOUCH = typeof window !== 'undefined' && (navigator.maxTouchPoints > 0 
 type Spot = { x: number; z: number; yaw: number };
 type Landmark = { key: string; name: string; icon: string; spawn: Spot; sign: Spot };
 type Chat = { id: number; m: string; t: string; at: number };
-type Plot = { n: number; x0: number; z0: number; x1: number; z1: number; member: string | null; spawn: Spot; sign: Spot };
-type World = { seq: number; chunks: Record<string, string>; plots: Plot[]; plaza: { x0: number; z0: number; x1: number; z1: number }; lastPos: (Spot & { y: number }) | null; landmarks: Landmark[]; myPlot: number | null; left: number | null; limit: number | null; inv: Record<string, number> | null; extra: number | null; admin: boolean };
+type Plot = { n: number; no?: number; x0: number; z0: number; x1: number; z1: number; member: string | null; spawn: Spot; sign: Spot };
+type World = { seq: number; chunks: Record<string, string>; plots: Plot[]; plaza: { x0: number; z0: number; x1: number; z1: number }; lastPos: (Spot & { y: number }) | null; landmarks: Landmark[]; board?: { x0: number; x1: number; y0: number; y1: number; z: number }; myPlot: number | null; left: number | null; limit: number | null; inv: Record<string, number> | null; extra: number | null; admin: boolean };
 type ShopItem = { item: string; block?: number; house?: string; name: string; qty: number; sol: number; desc?: string };
 type LogRow = { member: string; kind: 'place' | 'break' | 'house'; owner: string; count: number; at: number; area: string; house?: string };
 
@@ -133,10 +134,30 @@ export default function App() {
   }, []);
 
   const plazaRef = useRef({ x0: 36, z0: 36, x1: 59, z1: 59 });
+  // 🖍️ 학교 칠판
+  const boardRect = useRef<World['board'] | null>(null);
+  const boardVerRef = useRef(-1);
+  const [boardVer, setBoardVer] = useState(0);
+  const [boardOpen, setBoardOpen] = useState(false);
+  const boardOpenRef = useRef(false);
+  useEffect(() => { boardOpenRef.current = boardOpen; }, [boardOpen]);
+  const boardImgRef = useRef('');
+  const refreshBoard = useCallback(async () => {
+    if (!boardRect.current) return;
+    try {
+      const d = await (await fetch('/api/village/board', { cache: 'no-store' })).json();
+      if (!d?.success) return;
+      boardVerRef.current = d.ver; setBoardVer(d.ver);
+      const img = await boardImage(d.strokes || []);
+      send('JsVillageBoard', JSON.stringify({ ...boardRect.current, img }));
+      const old = boardImgRef.current; boardImgRef.current = img;
+      if (old) setTimeout(() => URL.revokeObjectURL(old), 5000);
+    } catch { /* */ }
+  }, [send]);
   const pushSigns = useCallback(async (plots: Plot[]) => {
     send('JsVillageRules', JSON.stringify({ admin: !!adminCreds(), me: memberRef.current, plaza: plazaRef.current, plots }));
     const arr = [
-      ...(await Promise.all(plots.map(async (p) => ({ ...p.sign, img: await signImg(p.n, p.member) })))),
+      ...(await Promise.all(plots.map(async (p) => ({ ...p.sign, img: await signImg(p.no ?? p.n, p.member) })))),
       ...(await Promise.all(landmarksRef.current.map(async (l) => ({ ...l.sign, img: await landmarkSign(l.icon, l.name) })))),
     ];
     send('JsVillageSigns', JSON.stringify(arr));
@@ -153,6 +174,7 @@ export default function App() {
     plotsRef.current = d.plots;
     landmarksRef.current = d.landmarks || [];
     if (d.plaza) plazaRef.current = d.plaza;
+    boardRect.current = d.board || null;
     cnt.current.admin = !!d.admin;
     syncCounts(d.left, d.extra, d.inv);
     setLimit(d.limit);
@@ -165,8 +187,10 @@ export default function App() {
     send('JsVillageSelect', String(sel));
     send('JsVillageMode', modeRef.current);
     pushSigns(d.plots);
+    boardVerRef.current = -1;
+    refreshBoard();
     setInWorld(true);
-  }, [loadLooks, pushSigns, send, sel]);
+  }, [loadLooks, pushSigns, refreshBoard, send, sel]);
 
   // Unity 로드 (한 번)
   useEffect(() => {
@@ -259,6 +283,7 @@ export default function App() {
     else if (type === 'village_pos') posRef.current = d;
     else if (type === 'village_miss') say(d.reason);
     else if (type === 'village_pick') pickHouse(d);
+    else if (type === 'village_board') setBoardOpen(true);
     else if (type === 'village_edit') {
       const c = cnt.current;
       for (const o of d.ops || []) {
@@ -331,6 +356,7 @@ export default function App() {
           })
         );
         send('JsVillagePlayers', JSON.stringify(list));
+        if (typeof d.boardVer === 'number' && d.boardVer !== boardVerRef.current) { boardVerRef.current = d.boardVer; refreshBoard(); }
         othersRef.current = list.map((p: any) => ({ member: p.member, x: p.x, z: p.z }));
         setOnline(list.map((p) => p.member));
         if (d.chats?.length) {
@@ -440,7 +466,7 @@ export default function App() {
       send('JsMove', `${x}|${y}|${keys.has('ShiftLeft') || keys.has('ShiftRight') ? 1 : 0}`);
     };
     const down = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement) return;
+      if (e.target instanceof HTMLInputElement || boardOpenRef.current) return;
       if (e.code === 'Space') { e.preventDefault(); send('JsVillageJump'); return; }
       if (/^Digit[0-9]$/.test(e.code)) { const k = Number(e.code.slice(5)); const id = hotRef.current[k === 0 ? 9 : k - 1]; if (id) select(id); return; }
       if (e.code === 'KeyQ') { toggleMode(); return; }
@@ -545,7 +571,7 @@ export default function App() {
     const id = setInterval(() => { if (document.pointerLockElement) send('JsPoint', '0.5|0.5|0'); }, 100);
     return () => { document.removeEventListener('pointerlockchange', ch); clearInterval(id); };
   }, [send]);
-  useEffect(() => { if (mapOpen || goOpen || chatOpen || shopOpen || pickOpen) document.exitPointerLock?.(); }, [mapOpen, goOpen, chatOpen, shopOpen, pickOpen]);
+  useEffect(() => { if (mapOpen || goOpen || chatOpen || shopOpen || pickOpen || boardOpen) document.exitPointerLock?.(); }, [mapOpen, goOpen, chatOpen, shopOpen, pickOpen, boardOpen]);
   const onWheel = (e: React.WheelEvent) => send('JsCam', `0|0|${e.deltaY > 0 ? 1.1 : 0.9}`);
 
   // 터치 스틱
@@ -676,7 +702,7 @@ export default function App() {
         <div className="absolute inset-x-0 top-2 flex justify-center pointer-events-none px-24">
           <div className="rounded-xl bg-slate-950/80 border border-emerald-400/50 px-3 py-1.5 text-[11px] font-bold text-center leading-snug">
             🧱 블록 마을 · {member || '구경 중'}
-            {myPlotInfo && <span className="text-amber-300"> · 내 집 터 #{myPlotInfo.n}</span>}
+            {myPlotInfo && <span className="text-amber-300"> · 내 집 터 #{myPlotInfo.no ?? myPlotInfo.n}</span>}
             {left !== null && <span className="text-emerald-300"> · 오늘 남은 블록 {left}/{limit}{extra > 0 ? ` (+추가 ${extra})` : ''}</span>}
             {isAdmin && <span className="text-rose-300"> · 관리자</span>}
             <div className="text-[10px] text-slate-400 font-normal">
@@ -839,6 +865,16 @@ export default function App() {
           <button type="button" onClick={() => { chatInput.current?.blur(); setChatOpen(false); }} className="rounded-lg bg-slate-700 px-2 text-sm text-slate-300 cursor-pointer">✕</button>
         </div>
       )}
+      {boardOpen && (
+        <ChalkBoard
+          member={member}
+          cid={CID}
+          ver={boardVer}
+          say={say}
+          onClose={() => setBoardOpen(false)}
+          onSaved={() => { refreshBoard(); }}
+        />
+      )}
       {mapOpen && (
         <VillageMap
           onClose={() => setMapOpen(false)}
@@ -871,9 +907,9 @@ export default function App() {
               <div>
                 <div className="text-[11px] font-black text-slate-400 mb-1">🏠 멤버들의 집</div>
                 <div className="grid grid-cols-3 gap-1.5">
-                  {plotsRef.current.filter((p) => p.member && p.member !== '운영자').map((p) => (
+                  {plotsRef.current.filter((p) => p.member && p.member !== '운영자').sort((a, b) => (a.no ?? a.n) - (b.no ?? b.n)).map((p) => (
                     <button key={p.n} type="button" onClick={() => teleport(p.spawn, `${p.member}의 집`)} className="rounded-lg bg-slate-800 hover:bg-slate-700 border-2 px-1.5 py-1.5 text-[11px] font-black cursor-pointer truncate" style={{ borderColor: memberColor(p.member!), color: memberColor(p.member!) }}>
-                      #{p.n} {p.member}{p.member === member ? ' ⭐' : ''}
+                      #{p.no ?? p.n} {p.member}{p.member === member ? ' ⭐' : ''}
                     </button>
                   ))}
                 </div>
@@ -884,7 +920,7 @@ export default function App() {
                   {[
                     ...landmarksRef.current.map((l) => ({ k: l.key, label: `${l.icon} ${l.name}`, sp: l.spawn })),
                     { k: 'plaza', label: '🎄 광장', sp: { x: 64, z: 93, yaw: 180 } },
-                    ...plotsRef.current.filter((p) => p.member === '운영자').map((p) => ({ k: 'admin', label: '👑 운영자 집', sp: p.spawn })),
+                    ...plotsRef.current.filter((p) => p.member === '운영자').map((p) => ({ k: 'admin', label: '🏛️ 마을 회관', sp: p.spawn })),
                   ].map((t) => (
                     <button key={t.k} type="button" onClick={() => teleport(t.sp, t.label.replace(/^\S+ /, ''))} className="rounded-lg bg-slate-800 hover:bg-slate-700 border-2 border-violet-500/60 px-1.5 py-1.5 text-[11px] font-black text-violet-100 cursor-pointer">
                       {t.label}

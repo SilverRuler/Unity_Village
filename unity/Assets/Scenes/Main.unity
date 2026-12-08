@@ -119,7 +119,7 @@ NavMeshSettings:
     debug:
       m_Flags: 0
   m_NavMeshData: {fileID: 0}
---- !u!115 &1134938971
+--- !u!115 &1216917196
 MonoScript:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
@@ -134,7 +134,7 @@ MonoScript:
   m_ClassName: CraneGame
   m_Namespace: 
   m_AssemblyName: Assembly-CSharp
---- !u!1 &1343557711
+--- !u!1 &1928433851
 GameObject:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
@@ -142,8 +142,8 @@ GameObject:
   m_PrefabAsset: {fileID: 0}
   serializedVersion: 6
   m_Component:
-  - component: {fileID: 1343557713}
-  - component: {fileID: 1343557712}
+  - component: {fileID: 1928433853}
+  - component: {fileID: 1928433852}
   m_Layer: 0
   m_Name: Game
   m_TagString: Untagged
@@ -151,25 +151,25 @@ GameObject:
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
   m_IsActive: 1
---- !u!114 &1343557712
+--- !u!114 &1928433852
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1343557711}
+  m_GameObject: {fileID: 1928433851}
   m_Enabled: 1
   m_EditorHideFlags: 0
-  m_Script: {fileID: 1134938971}
+  m_Script: {fileID: 1216917196}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::CraneGame
---- !u!4 &1343557713
+--- !u!4 &1928433853
 Transform:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 1343557711}
+  m_GameObject: {fileID: 1928433851}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
   m_LocalPosition: {x: 0, y: 0, z: 0}
@@ -182,4 +182,4 @@ Transform:
 SceneRoots:
   m_ObjectHideFlags: 0
   m_Roots:
-  - {fileID: 1343557713}
+  - {fileID: 1928433853}

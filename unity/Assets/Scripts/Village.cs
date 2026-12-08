@@ -482,6 +482,17 @@ public partial class CraneGame
         bool hit = VRaycast(ray.origin - V_O, ray.direction, 60f, out var cell, out var normal);
         if (!hit) { if (vlHL) vlHL.gameObject.SetActive(false); if (click) Emit("village_miss", new JObject { ["reason"] = "블록을 눌러 주세요" }); return; }
         var target = vlBreak ? cell : cell + normal;
+        // 🖍️ 학교 칠판 앞면을 누르면 낙서판 열기 (놓기·부수기 대신)
+        if (vlBoardOn && normal.z == 1 && cell.z == vbZ && cell.x >= vbX0 && cell.x <= vbX1 && cell.y >= vbY0 && cell.y <= vbY1)
+        {
+            if (vlHL) vlHL.gameObject.SetActive(false);
+            if (click)
+            {
+                if ((new Vector3(cell.x + 0.5f, cell.y + 0.5f, cell.z + 1f) - (vlPos + new Vector3(0, 0.9f, 0))).magnitude <= 20f) Emit("village_board", new JObject());
+                else Emit("village_miss", new JObject { ["reason"] = "칠판에 더 가까이 가서 눌러 주세요" });
+            }
+            return;
+        }
         // 🏠 멀리서(카메라 거리 11 이상) 부수기 = 집 통째 회수 요청 → 웹이 서버에 확인 (블록은 여기서 지우지 않음)
         if (vlBreak && camDistGoal >= V_FAR)
         {
@@ -557,6 +568,23 @@ public partial class CraneGame
         camYawGoal += dYaw;
         camPitchGoal = Mathf.Clamp(camPitchGoal + dPitch, 5f, 80f);
         if (zoom > 0f) camDistGoal = Mathf.Clamp(camDistGoal * zoom, 3f, 16f);
+    }
+
+    // ---- 🖍️ 학교 칠판 {x0,x1,y0,y1,z,img} — 칠판 앞면(+z)에 낙서 그림을 붙임 ----
+    bool vlBoardOn; int vbX0, vbX1, vbY0, vbY1, vbZ; string vlBoardUrl;
+    public void JsVillageBoard(string json)
+    {
+        if (!vlMode || !vlRoot) return;
+        JObject o; try { o = JObject.Parse(json); } catch { return; }
+        int x0 = (int)o["x0"], x1 = (int)o["x1"], y0 = (int)o["y0"], y1 = (int)o["y1"], z = (int)o["z"];
+        vlBoardOn = true;
+        vbX0 = x0; vbX1 = x1; vbY0 = y0; vbY1 = y1; vbZ = z;
+        string img = (string)o["img"];
+        var old = vlRoot.Find("School Board"); if (old) Destroy(old.gameObject);
+        if (!string.IsNullOrEmpty(vlBoardUrl) && vlBoardUrl != img && texCache.TryGetValue(vlBoardUrl, out var ot)) { texCache.Remove(vlBoardUrl); if (ot) Destroy(ot); }
+        vlBoardUrl = img;
+        float w = x1 - x0 + 1, h = y1 - y0 + 1;
+        V(vlRoot, MeshGen.PlaneDouble(w - 0.04f, h - 0.04f), UnlitMat("#1f2a24", img), new Vector3(x0 + w / 2f, y0 + h / 2f, z + 1.02f), Quaternion.Euler(0, 180f, 0), name: "School Board");
     }
 
     // ---- 🚀 빠른 이동 {x, z, yaw} ----

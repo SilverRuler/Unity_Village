@@ -76,7 +76,7 @@ export const signImg = (n: number, owner: string | null) =>
     g.strokeStyle = owner ? memberColor(owner) : '#a8a29e'; g.lineWidth = 8; g.strokeRect(4, 4, 352, 96);
     g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = '#fef3c7';
     let s = 40; g.font = `900 ${s}px ${FONT}`;
-    const t = owner === '운영자' ? `#${n} 운영자 집` : owner ? `#${n} ${owner}의 집` : `#${n} 빈 집 터`;
+    const t = owner === '운영자' ? `#${n} 마을 회관` : owner ? `#${n} ${owner}의 집` : `#${n} 빈 집 터`;
     while (g.measureText(t).width > 330 && s > 18) g.font = `900 ${(s -= 2)}px ${FONT}`;
     g.fillText(t, 180, 54);
   });

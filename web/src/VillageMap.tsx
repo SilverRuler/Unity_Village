@@ -12,7 +12,7 @@ export default function VillageMap(props: {
   onClose: () => void;
   me: () => Pos;
   others: () => { member: string; x: number; z: number }[];
-  plots: { n: number; member: string | null; spawn: Spot }[];
+  plots: { n: number; no?: number; member: string | null; spawn: Spot }[];
   landmarks: { icon: string; name: string; spawn: Spot }[];
 }) {
   const base = useRef<HTMLCanvasElement | null>(null);
@@ -50,7 +50,7 @@ export default function VillageMap(props: {
           g.fillStyle = color; g.fillText(text, x * S, z * S + 1);
         };
         const inward = (s: Spot, d: number) => [s.x + Math.sin((s.yaw * Math.PI) / 180) * d, s.z + Math.cos((s.yaw * Math.PI) / 180) * d];
-        for (const p of props.plots) { const [x, z] = inward(p.spawn, 12); label(x, z, `#${p.n} ${p.member || '빈 집 터'}`, p.member ? memberColor(p.member) : '#94a3b8'); }
+        for (const p of props.plots) { const [x, z] = inward(p.spawn, 12); label(x, z, `#${p.no ?? p.n} ${p.member === '운영자' ? '마을 회관' : p.member || '빈 집 터'}`, p.member ? memberColor(p.member) : '#94a3b8'); }
         for (const l of props.landmarks) { const [x, z] = inward(l.spawn, 9); label(x, z, `${l.icon} ${l.name}`, '#fde68a'); }
         label(64, 76, '🎄 광장', '#bbf7d0');
         if (!stop) base.current = c;
